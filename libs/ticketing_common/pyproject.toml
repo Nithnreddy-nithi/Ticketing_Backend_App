@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ticketing-common"
+version = "0.1.0"
+description = "Cross-cutting plumbing shared by the ticketing services: env settings, request IDs, error format, health checks."
+requires-python = ">=3.12"
+dependencies = [
+    "Django>=5.2,<5.3",
+    "djangorestframework>=3.15",
+]
+
+[project.optional-dependencies]
+redis = ["redis>=5"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

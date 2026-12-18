@@ -1,0 +1,7 @@
+# Files executed inside Linux containers must keep LF endings even when the
+# repo is checked out on Windows (CRLF in a shell script => "/bin/sh^M: not found").
+* text=auto
+*.sh   text eol=lf
+*.sql  text eol=lf
+Dockerfile text eol=lf
+*.py   text eol=lf

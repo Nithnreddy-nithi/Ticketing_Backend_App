@@ -1,0 +1,174 @@
+# Local development stack. Every value has a dev default, so this works
+# without a .env file; copy .env.example to .env to override.
+#
+#   docker compose up -d --build                          # core stack
+#   docker compose --profile observability up -d          # + Kibana
+#
+# Service ports on the host: user 8001, event 8002, search 8003, booking 8004.
+
+name: ticketing
+
+x-service-common: &service-common
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+  healthcheck:
+    # python:slim has no curl; urllib is always there.
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health/live', timeout=2).status == 200 else 1)"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 20s
+
+x-common-env: &common-env
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  REDIS_URL: redis://redis:6379/0
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:-ticketing}:${RABBITMQ_PASSWORD:-ticketing_pw}@rabbitmq:5672/
+  JWT_ISSUER: ticketing-user-service
+  JWT_AUDIENCE: ticketing-api
+
+services:
+  # ---------------------------------------------------------------- infra
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_pw}
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ticketing}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-ticketing_pw}
+    ports: ["5672:5672", "15672:15672"]
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      discovery.type: single-node          # also skips production bootstrap checks
+      xpack.security.enabled: "false"      # dev only
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    profiles: [observability]
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports: ["5601:5601"]
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+
+  # ------------------------------------------------------------- services
+  user-service:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: services/user_service/Dockerfile
+      args: { INSTALL_DEV: "true" }
+    environment:
+      <<: *common-env
+      SERVICE_NAME: user-service
+      DJANGO_SECRET_KEY: ${USER_SERVICE_SECRET_KEY:-dev-insecure-user-service-secret}
+      DB_NAME: users_db
+      DB_USER: user_svc
+      DB_PASSWORD: ${USER_DB_PASSWORD:-user_svc_pw}
+      SIGNING_KEY_ENCRYPTION_KEY: ${SIGNING_KEY_ENCRYPTION_KEY:-tcX7S3Xyl6G-V8SN0HPlTkac2yexK-bz3KnrQ7CzCoE=}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-300}
+    ports: ["8001:8000"]
+
+  event-service:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: services/event_service/Dockerfile
+      args: { INSTALL_DEV: "true" }
+    environment:
+      <<: *common-env
+      SERVICE_NAME: event-service
+      DJANGO_SECRET_KEY: ${EVENT_SERVICE_SECRET_KEY:-dev-insecure-event-service-secret}
+      DB_NAME: events_db
+      DB_USER: event_svc
+      DB_PASSWORD: ${EVENT_DB_PASSWORD:-event_svc_pw}
+      JWKS_URL: http://user-service:8000/.well-known/jwks.json
+    ports: ["8002:8000"]
+
+  search-service:
+    <<: *service-common
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+    build:
+      context: .
+      dockerfile: services/search_service/Dockerfile
+      args: { INSTALL_DEV: "true" }
+    environment:
+      <<: *common-env
+      SERVICE_NAME: search-service
+      DJANGO_SECRET_KEY: ${SEARCH_SERVICE_SECRET_KEY:-dev-insecure-search-service-secret}
+      DB_NAME: search_db
+      DB_USER: search_svc
+      DB_PASSWORD: ${SEARCH_DB_PASSWORD:-search_svc_pw}
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      JWKS_URL: http://user-service:8000/.well-known/jwks.json
+    ports: ["8003:8000"]
+
+  booking-service:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: services/booking_service/Dockerfile
+      args: { INSTALL_DEV: "true" }
+    environment:
+      <<: *common-env
+      SERVICE_NAME: booking-service
+      DJANGO_SECRET_KEY: ${BOOKING_SERVICE_SECRET_KEY:-dev-insecure-booking-service-secret}
+      DB_NAME: booking_db
+      DB_USER: booking_svc
+      DB_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_svc_pw}
+      JWKS_URL: http://user-service:8000/.well-known/jwks.json
+    ports: ["8004:8000"]
+
+volumes:
+  pgdata:
+  redisdata:
+  rabbitdata:
+  esdata:

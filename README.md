@@ -1,0 +1,154 @@
+# Ticket Booking System — Microservices Learning Project
+
+A production-oriented ticket booking backend (in the style of BookMyShow or Ticketmaster), built one phase at a time to learn microservices, distributed systems and system design.
+
+> **Current status: Phases 1–4 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking are **skeletons only**: health endpoints, no domain code. Tests: 77 passing on PostgreSQL 16 (61 User, 16 skeletons). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
+
+## Quick start (Windows PowerShell)
+
+```powershell
+Copy-Item .env.example .env                      # optional; compose has dev defaults
+docker compose up -d --build                     # core stack (add --profile observability for Kibana)
+docker compose ps                                # all services should become "healthy"
+Invoke-RestMethod http://localhost:8001/health/ready
+# Create the first admin (the only way to get the admin role):
+docker compose exec -e DJANGO_SUPERUSER_PASSWORD='Admin-Pass-2026!' user-service python manage.py createsuperuser --noinput --email admin@ticketing.local
+# Run a service's tests inside its container:
+docker compose exec user-service pytest -q
+```
+
+Deep dive: [User Service guide](docs/services/user-service.md).
+
+📘 **Learning guide**: every concept in the code explained, chapter by chapter: [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
+
+## Services
+
+| Service | Port (dev) | Responsibility | Storage |
+|---|---|---|---|
+| User Service | 8001 | Registration, login, Argon2id hashing, RS256 JWT access tokens, rotating refresh tokens, revocation, JWKS, roles, account admin | PostgreSQL `users_db` |
+| Event Service | 8002 | Venues and layouts, categories, events, shows, pricing, publish/cancel, domain events | PostgreSQL `events_db` |
+| Search Service | 8003 | Elasticsearch indexing, full text, autocomplete, filters, idempotent and order-tolerant sync, reindex/reconcile | Elasticsearch, PostgreSQL `search_db` |
+| Booking Service | 8004 | Seat inventory, availability, holds and expiry, confirm/cancel, no double booking, idempotency, waiting room, reconciliation | PostgreSQL `booking_db` (authoritative), Redis |
+
+Infrastructure: PostgreSQL 16, Redis 7, RabbitMQ 3.13 (management UI :15672), Elasticsearch 8 (:9200), Kibana (:5601), Celery + Celery Beat.
+Not built (by design): separate auth/payment/notification services, frontend, API gateway, Kafka, Kubernetes.
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    C[Client] --> US[User :8001]
+    C --> ES[Event :8002]
+    C --> SS[Search :8003]
+    C --> BS[Booking :8004]
+    ES -. cached JWKS .-> US
+    BS -. cached JWKS .-> US
+    SS -. cached JWKS .-> US
+    US -->|user.*| MQ[(RabbitMQ)]
+    ES -->|event.* show.*| MQ
+    MQ --> SS
+    MQ --> BS
+    BS --> PG[(booking_db — authority)]
+    BS --> R[(Redis — assist)]
+    SS --> EL[(Elasticsearch)]
+```
+
+Key ideas:
+1. **Centralised identity, decentralised verification.** Only the User Service signs tokens, with RS256. The other services verify locally with cached JWKS and make no per-request call to the User Service.
+2. **Each service owns its data.** There are separate databases and separate DB roles, and no cross-service foreign keys or queries. `organizer_id` and `user_id` are plain UUID references.
+3. **Events, not shared tables.** A transactional outbox goes to RabbitMQ, and consumers are idempotent and tolerate reordering.
+4. **PostgreSQL decides who gets a seat.** Redis queues users and caches data. It never decides correctness.
+5. **Queue first, then bounded writes.** A waiting room admits users at a rate the database can sustain.
+
+Full detail is in the docs:
+- [Requirements, roles, auth matrix, capacity estimate](docs/requirements.md)
+- [Architecture & sequence diagrams](docs/architecture.md)
+- [Architecture decision records](docs/decisions.md)
+- [API contracts (planned)](docs/api.md)
+- [Domain events (planned)](docs/events.md)
+
+## Roles
+
+| Role | Can do |
+|---|---|
+| customer | Search, view, join the waiting room, hold/confirm/cancel own bookings |
+| organizer | Everything public, plus create and manage **own** venues/events/shows |
+| admin | Manage all platform resources and users, reindex, reconcile |
+
+## Repository layout
+
+```
+ticket-booking/
+├── README.md
+├── docs/                      # Phase 1 (done)
+├── libs/ticketing_common/     # env, request IDs, error shape, health (Phase 2) ✅
+├── libs/ticketing_auth/       # shared JWT verification package (Phase 5)
+├── services/
+│   ├── user_service/          # Phases 3–4 ✅
+│   ├── event_service/         # Phase 6
+│   ├── search_service/        # Phases 8–9
+│   └── booking_service/       # Phases 10–18
+├── infra/postgres/init/       # 4 DBs + 4 roles (Phase 2) ✅
+├── loadtests/                 # Locust (Phase 21)
+├── docker-compose.yml         # Phase 2 ✅
+└── .github/workflows/ci.yml   # test matrix per service + compose check (Phase 2) ✅
+```
+
+## Phase plan
+
+The original 20-phase plan is expanded to 23 phases because of the User Service.
+
+| # | Phase | Status |
+|---|---|---|
+| 1 | Requirements and architecture (4 services) | ✅ Done (docs only) |
+| 2 | Project structure, Docker Compose, health checks, CI skeleton | ✅ Done |
+| 3 | User Service: custom user model, registration, Argon2id, roles, account/admin APIs | ✅ Done |
+| 4 | User Service: RS256 JWT, JWKS, key rotation, refresh rotation + reuse detection, logout | ✅ Done |
+| 5 | Shared `ticketing_auth` library: decentralised verification, permissions | Planned |
+| 6 | Event Service models and APIs (with organizer ownership) | Planned |
+| 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | Planned |
+| 8 | Search Service and Elasticsearch indexing | Planned |
+| 9 | Advanced search and index synchronisation (dedupe, ordering, reindex) | Planned |
+| 10 | Booking Service database design and inventory | Planned |
+| 11 | Seat availability | Planned |
+| 12 | PostgreSQL concurrency control | Planned |
+| 13 | Temporary seat holds and expiration | Planned |
+| 14 | Redis distributed locking (experiments) | Planned |
+| 15 | Booking confirmation and cancellation | Planned |
+| 16 | Idempotency | Planned |
+| 17 | Background processing and recovery | Planned |
+| 18 | Virtual waiting room and admission control | Planned |
+| 19 | Caching and database optimisation | Planned |
+| 20 | Failure handling and reconciliation | Planned |
+| 21 | Integration, concurrency and load testing | Planned |
+| 22 | Logging and observability | Planned |
+| 23 | Final architecture review | Planned |
+
+## Completed phases log
+
+### Phase 1 — Requirements and architecture
+- Defined the scope of the four services, the roles and the authorization matrix.
+- Capacity estimate for 50 k seats and 1 M users. This sizes the waiting room at ~100 admissions/s, ~150 write tx/s and a ~5 min sell-out.
+- 14 ADRs, including RS256 + JWKS, opaque rotating refresh tokens with reuse detection, event-propagated revocation cut-off, outbox, and PostgreSQL as the seat authority.
+- Planned API contracts and the domain-event catalogue.
+- Tests: none. This phase has no executable code.
+
+### Phase 2 — Project structure and Docker Compose
+- Compose stack: PostgreSQL 16 (4 DBs, 4 roles, cross-DB CONNECT revoked, verified), Redis 7.4, RabbitMQ 3.13 + UI, Elasticsearch 8.15, Kibana (profile `observability`).
+- `libs/ticketing_common`: env helpers, `X-Request-ID` middleware (validated), one error shape, `/health/live` and `/health/ready` with critical/optional dependency levels.
+- Four Django service skeletons with their own Dockerfiles, settings and test settings. Production refuses to start with dev secrets.
+- CI: matrix job per service on a PostgreSQL service container, a migration-drift check, and `docker compose config`.
+- Tests: 16 (health and request-ID behaviour across the Event/Search/Booking skeletons).
+
+### Phase 3 — User Service: accounts
+- UUID `User` with normalised email (DB CHECK constraint), single `role`, `is_active`, `tokens_valid_after`.
+- Argon2id hashing with transparent PBKDF2 → Argon2 upgrade. Password validators, 128-char cap.
+- Register (race-safe via UNIQUE), profile, password change (revokes everything), admin list/filter, activate/deactivate, role change (revokes tokens; admins cannot modify themselves).
+- Fail-open rate limiting for register/login/refresh.
+
+### Phase 4 — User Service: tokens
+- RS256 access tokens (5 min) with `kid`. JWKS at `/.well-known/jwks.json` with Cache-Control.
+- Signing keys encrypted at rest (Fernet). NEXT → ACTIVE → RETIRED lifecycle with safety checks. Partial unique index guarantees a single active key. Admin API and management commands.
+- Opaque refresh tokens (hashed), rotation under `SELECT … FOR UPDATE`, reuse detection that revokes the family, 10 s grace replay for concurrent tabs, logout, logout-all.
+- Tests: 61 for the User Service, including real-thread races on PostgreSQL, `alg:none`, RS→HS confusion, tampering, key rotation, and the planted "raise inside atomic" regression.
+- **Not yet:** publishing `user.tokens_revoked` (Phase 7). Other services cannot verify tokens yet (Phase 5).

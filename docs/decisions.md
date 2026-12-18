@@ -1,0 +1,95 @@
+# Architecture Decision Records
+
+Short-form ADRs. Each one records the context, the decision, the alternatives considered and the consequences. Status values: **Accepted** (decided in Phase 1) or **Proposed** (to confirm in a later phase).
+
+---
+
+## ADR-001 Four services, split by data ownership and change rate — Accepted
+**Context.** Identity, catalogue, search projection and inventory have different consistency needs and load profiles. During a sell-out, the Booking Service sees ~100× the write load of the others.
+**Decision.** User, Event, Search and Booking services. Each has its own database, deployment and Docker image.
+**Alternatives.** *Modular monolith* (simpler, and honestly the right default for a real product of this size, but it teaches nothing about distributed failure). *Separate auth service plus user-profile service* (excluded by scope).
+**Consequences.** Cross-service data is eventually consistent. Every boundary needs an explicit contract (REST or event).
+
+## ADR-002 Centralised identity, decentralised token verification — Accepted
+**Context.** If every authenticated request called the User Service, it would become a synchronous dependency and a hot spot. At 16 k req/s during the burst, it would also fail first.
+**Decision.** Only the User Service issues tokens. Other services verify JWTs locally with public keys fetched from JWKS and cached.
+**Alternatives.** *Token introspection endpoint* (instant revocation, but adds a network hop per request and a single point of failure). *Shared HMAC secret (HS256)* (every service could forge tokens).
+**Consequences.** Revocation is not instant (see ADR-005). The User Service can be down without breaking browsing or booking for logged-in users.
+
+## ADR-003 RS256 with JWKS and `kid`-based rotation — Accepted
+**Decision.** RSA-2048, RS256. Keys are identified by `kid`. JWKS is served at `/.well-known/jwks.json` with `Cache-Control: max-age=600`. Verifiers allow-list `RS256` only.
+**Alternatives.** *ES256* (smaller, faster signatures; equally good, and RS256 was chosen only because it is the most widely documented). *EdDSA* (library support is still uneven).
+**Consequences.** The allow-list blocks the classic `alg: none` attack and the RS/HS confusion attack. Rotation follows the timeline in architecture.md §3.5.
+
+## ADR-004 Short-lived JWT access token + opaque rotating refresh token — Accepted
+**Decision.** Access token: JWT, 5 min. Refresh token: 256-bit random opaque string, stored as a SHA-256 hash, 14-day lifetime, single use, grouped in a `family_id`. Reuse of a consumed token revokes the family.
+**Alternatives.** *Refresh token as JWT* (as in `djangorestframework-simplejwt`). That needs server-side state for rotation anyway, so the self-contained format buys nothing. *Long-lived access tokens* (make revocation unworkable).
+**Consequences.** Refresh requires a database row lock. The concurrent-refresh race gets a short grace window (Phase 4).
+
+## ADR-005 Revocation via event-propagated per-user cut-off — Accepted
+**Decision.** On password change, deactivation or role change, the User Service sets `tokens_valid_after` and publishes `user.tokens_revoked {user_id, revoked_before}` through its outbox. Every service stores `revoked_before` in Redis with a TTL of 2 × the access TTL. Tokens with `iat < revoked_before` are rejected.
+**Alternatives.** *`jti` deny-list* (precise per token, but the list must reach every service and covers only tokens it already knows about). *Do nothing and rely on the 5-minute TTL* (acceptable for logout, not acceptable for "this admin was just demoted").
+**Consequences.** When RabbitMQ is down, the worst case is still bounded by the access TTL. Logout alone does **not** publish a cut-off: it kills the refresh family, and the current access token lives ≤ 5 min. This trade-off is written down on purpose.
+
+## ADR-006 Single role enum per user — Accepted
+**Decision.** `role ∈ {customer, organizer, admin}` on the user row and in the JWT `role` claim. Fine-grained checks (ownership) happen in the owning service.
+**Alternatives.** *Django groups/permissions* (do not travel well in a JWT and are overkill for three roles). *Scopes list* (can be added later as a `scope` claim without breaking anything).
+**Consequences.** A role change needs a token cut-off so that a demotion takes effect within seconds.
+
+## ADR-007 Argon2id for password hashing — Accepted
+**Decision.** Django `Argon2PasswordHasher` (via `argon2-cffi`) as the first hasher. PBKDF2 is kept second so that old hashes are upgraded on login.
+**Alternatives.** *PBKDF2* (Django's default; fine, but not memory-hard). *bcrypt* (72-byte input limit).
+**Consequences.** Login is deliberately slow (~50–100 ms of CPU). The login endpoint needs rate limiting (Phase 3), or it becomes a CPU-exhaustion target.
+
+## ADR-008 Shared verification library in the monorepo — Accepted
+**Decision.** `libs/ticketing_auth` is a small installable Python package that holds JWKS caching, token verification, the DRF authentication class, role/ownership permission classes and the revocation check. Each service pins it in its own requirements.
+**Alternatives.** *Copy the code into each service* (security fixes drift between copies). *A sidecar/gateway that verifies* (more infrastructure than this project needs).
+**Consequences.** It is a shared dependency, but a library, not a runtime dependency. Services still deploy independently and may run different library versions for a while.
+
+## ADR-009 REST for queries/commands, RabbitMQ for domain events — Accepted
+**Decision.** One topic exchange per producing service (`user.events`, `event.events`, `booking.events`). Each consumer has its own durable queue and a dead-letter queue. Delivery is at-least-once, with publisher confirms and manual acks.
+**Alternatives.** *Kafka* (replay and partition ordering are nice, but excluded by scope). *Redis Streams* (would mix concerns with the locking/queue Redis).
+**Consequences.** Consumers must be idempotent and must tolerate reordering, so every event carries `event_id` and `aggregate_version`.
+
+## ADR-010 Transactional outbox + relay — Accepted
+**Decision.** Each producing service writes events to an `outbox` table in the same transaction as the state change. A relay process (a Celery Beat task first, perhaps a dedicated loop later) publishes with `SELECT … FOR UPDATE SKIP LOCKED`.
+**Alternatives.** *Publish in `transaction.on_commit`* (loses events if the process dies after commit). *CDC with Debezium* (more infrastructure).
+**Consequences.** Publishing is delayed by the relay interval (~1 s). Duplicates are possible if the relay crashes after publishing and before marking the row, so consumers deduplicate.
+
+## ADR-011 Event-carried state transfer for seat layout — Accepted
+**Decision.** `show.published` carries the compact layout (sections → rows → seat ranges, category per range, price per category). The Booking Service expands it into `show_seat` rows.
+**Alternatives.** *Notification + callback* (Booking calls `GET /internal/shows/{id}/layout`). That needs service-to-service auth and makes Booking depend on Event at publish time.
+**Consequences.** Booking can build inventory with the Event Service offline. Payload size is a few KB, not 50,000 rows. The layout is immutable after publish (FR-E5).
+
+## ADR-012 PostgreSQL is the authority for seat allocation; Redis assists — Accepted
+**Decision.** Seat state transitions happen only through conditional UPDATEs and constraints in `booking_db`. Redis is used for the waiting room, admission tokens, caching and *experimental* locks.
+**Consequences.** If Redis loses a lock (failover, expiry during a GC pause), the database still rejects the second writer. Phase 14 shows this failure on purpose.
+
+## ADR-013 One PostgreSQL server, four databases, four roles (development) — Accepted
+**Decision.** `infra/postgres/init.sql` creates `users_db`, `events_db`, `search_db` and `booking_db`, each owned by its own role, with `REVOKE CONNECT … FROM PUBLIC`.
+**Alternatives.** *Four Postgres containers* (closer to production, but uses ~4× the RAM on a laptop).
+**Consequences.** It is one failure domain in development. This difference from production is accepted and documented.
+
+## ADR-014 Service-to-service calls — Proposed (decide in Phase 20)
+**Context.** Reconciliation may need Booking → Event REST calls (for example, "is show X still published?").
+**Options.** (a) A `service` role user that obtains tokens from the User Service with client credentials. (b) Reconcile only from consumed events plus an admin-triggered full resync event. Option (b) is preferred if it is sufficient.
+
+## ADR-015 `libs/ticketing_common` for cross-cutting plumbing — Accepted (Phase 2)
+**Decision.** A second small library holding env parsing, `X-Request-ID` middleware, the standard error handler and liveness/readiness views. It has no domain code. JWT verification stays in a separate `ticketing_auth` (Phase 5), so that a service can take one without the other.
+**Alternatives.** Copy the code into each service. That is 4 × ~200 lines, and the error shape would drift. It was proven useful in Phase 3: a bug in the Http404 → error-code conversion was fixed once, for every service.
+**Consequences.** Docker builds use the repo root as build context so `libs/` can be copied in.
+
+## ADR-016 Revocation cut-off has whole-second precision — Accepted (Phase 4)
+**Decision.** `tokens_valid_after = floor(now)`. Tokens with `iat < cut-off` are rejected.
+**Why.** `iat` is an integer. A precise cut-off would reject a fresh login made in the same second as the revocation.
+**Consequences.** A token issued in the same second *before* the revocation survives. The window is ≤ 1 s and pinned by a test. Event/Search/Booking must use the same comparison (Phase 5/7).
+
+## ADR-017 Rate limiting fails open — Accepted (Phase 3)
+**Decision.** If the throttle store (Redis) errors, allow the request and log a warning.
+**Alternatives.** Fail closed: secure, but makes Redis a hard dependency of login.
+**Consequences.** During a Redis outage, brute-force protection is off. Argon2's cost still limits the guessing rate.
+
+## ADR-018 Refresh-race grace window via a shared replay cache — Accepted (Phase 4)
+**Decision.** On a successful rotation, cache the issued pair under the old token's hash for 10 s, written before commit. A re-presented token within that window gets the identical pair back. After that, the family is revoked.
+**Alternatives.** (a) No grace: concurrent tabs log users out. (b) Return 409 and have the client re-read storage: pushes complexity to every client. (c) Allow a sibling token: forks the family.
+**Consequences.** The raw successor token sits in Redis for ≤ 10 s. An attacker replaying within 10 s of the legitimate rotation receives the same tokens as the user. This is accepted. Detection still triggers on any later reuse.

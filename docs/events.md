@@ -1,0 +1,64 @@
+# Domain Events (planned)
+
+Status: **planned, not implemented** (Phases 7–10).
+
+## Envelope
+
+Every message has the same envelope. Consumers depend only on the envelope plus the payload fields they actually use (a *tolerant reader*).
+
+```json
+{
+  "event_id": "7d3c…",             // UUID, unique per event — dedupe key
+  "event_type": "show.published",  // also the routing key
+  "aggregate_type": "show",
+  "aggregate_id": "a1b2…",
+  "aggregate_version": 4,          // monotonically increasing per aggregate — ordering guard
+  "occurred_at": "2026-12-17T16:58:00Z",
+  "producer": "event-service",
+  "schema_version": 1,
+  "correlation_id": "req-…",       // X-Request-ID that caused it
+  "payload": { … }
+}
+```
+
+## Topology
+
+```
+exchange user.events   (topic, durable)  ──► queue booking.user-events   ──► DLQ booking.user-events.dlq
+                                         ──► queue event.user-events     ──► DLQ …
+                                         ──► queue search.user-events    ──► DLQ …
+exchange event.events  (topic, durable)  ──► queue search.event-events  (binding: event.*, show.*)
+                                         ──► queue booking.event-events (binding: show.published, show.cancelled, event.cancelled)
+exchange booking.events (topic, durable) ──► (no consumer yet; Search may use booking.availability_changed for "sold out")
+```
+
+## Catalogue
+
+| Event | Producer | Consumers | Payload (key fields) |
+|---|---|---|---|
+| `user.tokens_revoked` | User | Event, Search, Booking | `user_id`, `revoked_before`, `reason` |
+| `user.deactivated` | User | Booking | `user_id` (Booking releases that user's active holds) |
+| `event.published` | Event | Search | full searchable event doc fields |
+| `event.updated` | Event | Search | changed descriptive fields + version |
+| `event.cancelled` | Event | Search, Booking | `event_id`, `show_ids[]` |
+| `show.published` | Event | Search, Booking | `show_id`, `event_id`, `organizer_id`, times, venue/city/geo, `high_demand`, `prices{category:amount}`, compact `layout` |
+| `show.updated` | Event | Search | time/status changes + version |
+| `show.cancelled` | Event | Search, Booking | `show_id`, `reason` |
+| `booking.confirmed` | Booking | (future) | `booking_id`, `user_id`, `show_id`, seat count, total |
+| `booking.cancelled` | Booking | (future) | `booking_id`, `show_id` |
+| `booking.availability_changed` | Booking | Search (optional) | `show_id`, `bucket: available|low|sold_out` |
+
+Compact layout example (≈1 KB for a 50,000-seat arena):
+
+```json
+"layout": [
+  { "section": "A", "category": "PLATINUM",
+    "rows": [ { "row": "1", "from": 1, "to": 40 }, { "row": "2", "from": 1, "to": 42 } ] }
+]
+```
+
+## Consumer rules
+1. **Dedupe**: insert `event_id` into `processed_event` in the same DB transaction as the side effect. A unique violation means the event was already handled, so ack and skip.
+2. **Ordering**: apply only if `aggregate_version > stored_version`. Otherwise ack and skip (stale).
+3. **Poison messages**: after N retries with backoff, reject without requeue, which sends the message to the DLQ. Alert on DLQ depth.
+4. **Ack after commit**, never before.
