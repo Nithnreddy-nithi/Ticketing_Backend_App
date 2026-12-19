@@ -12,8 +12,9 @@ WORKDIR /app
 
 # Dependencies first: this layer is cached until requirements change.
 COPY libs/ticketing_common /opt/libs/ticketing_common
+COPY libs/ticketing_auth /opt/libs/ticketing_auth
 COPY services/event_service/requirements.txt services/event_service/requirements-dev.txt ./
-RUN pip install /opt/libs/ticketing_common -r requirements.txt \
+RUN pip install /opt/libs/ticketing_common /opt/libs/ticketing_auth -r requirements.txt \
     && if [ "$INSTALL_DEV" = "true" ]; then pip install -r requirements-dev.txt; fi
 
 COPY services/event_service/ .

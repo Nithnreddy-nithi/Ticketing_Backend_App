@@ -14,6 +14,7 @@ Read the chapters in order the first time. Later, use them as a reference when y
 | [04 — Testing](04-testing.md) | pytest, fixtures, test databases, concurrency tests, monkeypatching, mutation testing | `services/*/tests/` |
 | [05 — One request, end to end](05-request-walkthrough.md) | Every layer a real request passes through, in order | all of the above |
 | [06 — Glossary & self-check](06-glossary-and-self-check.md) | Quick definitions, 40 questions to test yourself | — |
+| [07 — Decentralised auth (Phase 5)](07-decentralised-auth.md) | JWKS caching layers, rotation pickup, rate limiting, stale keys, back-off, single-flight, 401 vs 503, revocation, TokenUser, IDOR, secure by default | `libs/ticketing_auth/` |
 
 ## The project in one picture
 
@@ -31,7 +32,7 @@ Read the chapters in order the first time. Later, use them as a reference when y
 
 **What is real today:**
 - The **User Service** is complete: accounts, passwords, roles, tokens and keys.
-- The other three services are **skeletons**. They start, answer health checks and return errors in the standard format. They have no business logic yet.
+- The other three services **verify tokens themselves** (Phase 5), with no call to the User Service per request. They have no business logic yet.
 
 ## How to study with this guide
 

@@ -144,12 +144,15 @@ def test_createsuperuser_path_creates_admin():
 def test_documented_one_second_window_token_issued_in_same_second_survives(customer, client_for):
     """Pins down the trade-off in tokens/revocation.py. If this test ever fails,
     the cut-off semantics changed: update the docs and the other services."""
-    from django.utils import timezone
+    import jwt
 
     from tokens.revocation import revoke_all_sessions
 
     c = client_for(customer, issued_seconds_ago=0)
-    cutoff = revoke_all_sessions(customer, reason="test")
-    iat = int(timezone.now().timestamp())
-    if iat == int(cutoff.timestamp()):  # still within the same wall-clock second
-        assert c.get("/api/v1/users/me").status_code == 200
+    cutoff = int(revoke_all_sessions(customer, reason="test").timestamp())
+    # Compare the token's REAL iat (an earlier version sampled the clock a
+    # third time here and failed ~1 run in 10 when a second boundary fell
+    # between issuing and revoking).
+    iat = jwt.decode(c.pair.access_token, options={"verify_signature": False})["iat"]
+    expected = 200 if iat == cutoff else 401   # same second survives; earlier second is revoked
+    assert c.get("/api/v1/users/me").status_code == expected

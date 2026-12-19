@@ -10,6 +10,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  libs:
+    name: lib (${{ matrix.lib }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lib: [ticketing_auth]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install ./libs/ticketing_common ./libs/${{ matrix.lib }} pytest==9.2.0
+      - name: Tests
+        working-directory: libs/${{ matrix.lib }}
+        run: pytest -q
+
   test:
     name: test (${{ matrix.service }})
     runs-on: ubuntu-latest
@@ -46,7 +65,7 @@ jobs:
 
       - name: Install
         run: |
-          pip install ./libs/ticketing_common
+          pip install ./libs/ticketing_common ./libs/ticketing_auth
           pip install -r services/${{ matrix.service }}/requirements.txt -r services/${{ matrix.service }}/requirements-dev.txt
 
       - name: Migrations are up to date

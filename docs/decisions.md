@@ -41,7 +41,7 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 **Alternatives.** *PBKDF2* (Django's default; fine, but not memory-hard). *bcrypt* (72-byte input limit).
 **Consequences.** Login is deliberately slow (~50–100 ms of CPU). The login endpoint needs rate limiting (Phase 3), or it becomes a CPU-exhaustion target.
 
-## ADR-008 Shared verification library in the monorepo — Accepted
+## ADR-008 Shared verification library in the monorepo — Accepted (implemented Phase 5)
 **Decision.** `libs/ticketing_auth` is a small installable Python package that holds JWKS caching, token verification, the DRF authentication class, role/ownership permission classes and the revocation check. Each service pins it in its own requirements.
 **Alternatives.** *Copy the code into each service* (security fixes drift between copies). *A sidecar/gateway that verifies* (more infrastructure than this project needs).
 **Consequences.** It is a shared dependency, but a library, not a runtime dependency. Services still deploy independently and may run different library versions for a while.
@@ -93,3 +93,24 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 **Decision.** On a successful rotation, cache the issued pair under the old token's hash for 10 s, written before commit. A re-presented token within that window gets the identical pair back. After that, the family is revoked.
 **Alternatives.** (a) No grace: concurrent tabs log users out. (b) Return 409 and have the client re-read storage: pushes complexity to every client. (c) Allow a sibling token: forks the family.
 **Consequences.** The raw successor token sits in Redis for ≤ 10 s. An attacker replaying within 10 s of the legitimate rotation receives the same tokens as the user. This is accepted. Detection still triggers on any later reuse.
+
+## ADR-019 JWKS caching policy — Accepted (Phase 5)
+**Decision.** Three layers: process memory, then Redis (`auth:jwks`), then HTTP.
+- Fresh for min(300 s, publisher's max-age).
+- Unknown kid causes one refetch, rate-limited to 1 per 60 s per process.
+- On fetch failure, serve stale keys for up to 6 h, with a 60 s back-off between attempts, then fail closed.
+- Single-flight lock per process.
+**Alternatives.** Fetch per request (that is introspection again). Never refresh (breaks rotation). Unlimited stale (a leaked key could live forever). No back-off (a User Service outage becomes a latency outage everywhere).
+**Consequences.** The User Service sees about one JWKS request per service per 5 min. Authentication survives User Service outages for 6 h.
+
+## ADR-020 Key unavailability is 503, not 401 — Accepted (Phase 5)
+**Decision.** If no usable keys exist, return 503 `auth_unavailable`.
+**Why.** 401 tells clients their token is bad. They would discard valid tokens and stampede the login endpoint. The status code must say whose fault it is.
+
+## ADR-021 Secure-by-default permissions in services — Accepted (Phase 5)
+**Decision.** `DEFAULT_PERMISSION_CLASSES = [IsAuthenticated]`. Public endpoints opt out with `AllowAny` explicitly.
+**Consequences.** A forgotten permission fails closed (401), not open (data leak).
+
+## ADR-022 Revocation check fails open; JWKS fails closed — Accepted (Phase 5)
+**Decision.** If Redis is down, revocation cut-offs are skipped and logged. If keys are unavailable, requests are refused.
+**Why.** A missed revocation is bounded by the 5-minute token TTL. Accepting tokens without verifying signatures has no bound.

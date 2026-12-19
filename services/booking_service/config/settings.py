@@ -1,6 +1,6 @@
 """Booking Service settings (Phase 2 skeleton: health, errors, request IDs).
 
-Domain apps arrive in Phase 10, JWT verification in Phase 5.
+Domain apps arrive in Phase 10, JWT verification via ticketing_auth (Phase 5).
 """
 
 from pathlib import Path
@@ -49,13 +49,34 @@ DATABASES = {
 REDIS_URL = env("REDIS_URL", "redis://localhost:6379/0")
 RABBITMQ_URL = env("RABBITMQ_URL", "amqp://ticketing:ticketing_pw@localhost:5672/")
 
+# Redis: shared last-good JWKS (so a fresh container can authenticate while the
+# User Service is down) and per-user revocation cut-offs.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": REDIS_URL,
+        "KEY_PREFIX": SERVICE_NAME,
+        "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1},
+    }
+}
+
+# Decentralised JWT verification (Phase 5). Must match the User Service's
+# JWT_ISSUER / JWT_AUDIENCE. Everything else uses ticketing_auth defaults.
+TICKETING_AUTH = {
+    "JWKS_URL": env("JWKS_URL", "http://localhost:8001/.well-known/jwks.json"),
+    "ISSUER": env("JWT_ISSUER", "ticketing-user-service"),
+    "AUDIENCE": env("JWT_AUDIENCE", "ticketing-api"),
+}
+
 HEALTH_CHECKS = {"database": "critical", "redis": "optional", "rabbitmq": "optional"}
 
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "ticketing_common.errors.api_exception_handler",
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
-    "DEFAULT_AUTHENTICATION_CLASSES": [],  # Phase 5: decentralised JWT verification
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["ticketing_auth.authentication.JWTAuthentication"],
+    # Secure by default: every endpoint requires a token unless the view
+    # explicitly opts out with AllowAny (e.g. public search, availability).
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "UNAUTHENTICATED_USER": None,
 }
 

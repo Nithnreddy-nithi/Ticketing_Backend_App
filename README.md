@@ -2,7 +2,7 @@
 
 A production-oriented ticket booking backend (in the style of BookMyShow or Ticketmaster), built one phase at a time to learn microservices, distributed systems and system design.
 
-> **Current status: Phases 1–4 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking are **skeletons only**: health endpoints, no domain code. Tests: 77 passing on PostgreSQL 16 (61 User, 16 skeletons). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
+> **Current status: Phases 1–5 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`; they have no domain code yet. Tests: 144 passing (61 User, 13 Event, 14 Search, 13 Booking, 43 `ticketing_auth`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
 
 ## Quick start (Windows PowerShell)
 
@@ -19,7 +19,7 @@ docker compose exec user-service pytest -q
 
 Deep dive: [User Service guide](docs/services/user-service.md).
 
-📘 **Learning guide**: every concept in the code explained, chapter by chapter: [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
+📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → chapter 07): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
 
 ## Services
 
@@ -82,7 +82,7 @@ ticket-booking/
 ├── README.md
 ├── docs/                      # Phase 1 (done)
 ├── libs/ticketing_common/     # env, request IDs, error shape, health (Phase 2) ✅
-├── libs/ticketing_auth/       # shared JWT verification package (Phase 5)
+├── libs/ticketing_auth/       # decentralised JWT verification (Phase 5) ✅
 ├── services/
 │   ├── user_service/          # Phases 3–4 ✅
 │   ├── event_service/         # Phase 6
@@ -104,7 +104,7 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 | 2 | Project structure, Docker Compose, health checks, CI skeleton | ✅ Done |
 | 3 | User Service: custom user model, registration, Argon2id, roles, account/admin APIs | ✅ Done |
 | 4 | User Service: RS256 JWT, JWKS, key rotation, refresh rotation + reuse detection, logout | ✅ Done |
-| 5 | Shared `ticketing_auth` library: decentralised verification, permissions | Planned |
+| 5 | Shared `ticketing_auth` library: decentralised verification, permissions | ✅ Done |
 | 6 | Event Service models and APIs (with organizer ownership) | Planned |
 | 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | Planned |
 | 8 | Search Service and Elasticsearch indexing | Planned |
@@ -152,3 +152,12 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 - Opaque refresh tokens (hashed), rotation under `SELECT … FOR UPDATE`, reuse detection that revokes the family, 10 s grace replay for concurrent tabs, logout, logout-all.
 - Tests: 61 for the User Service, including real-thread races on PostgreSQL, `alg:none`, RS→HS confusion, tampering, key rotation, and the planted "raise inside atomic" regression.
 - **Not yet:** publishing `user.tokens_revoked` (Phase 7). Other services cannot verify tokens yet (Phase 5).
+
+### Phase 5 — Decentralised authentication
+- `libs/ticketing_auth`: a JWKS client with three cache layers (process memory → Redis → HTTP), unknown-kid refetch with rate limiting, stale-while-unavailable (6 h) with failure back-off, single-flight locking, and defensive parsing.
+- Verifier (alg allow-list before key lookup, kid, signature, iss/aud/exp, claim shapes), revocation cut-offs in Redis (fail open), `TokenUser` principal, role and ownership permissions, `/auth/whoami`, and test helpers.
+- Event, Search and Booking: JWT authentication and **IsAuthenticated by default**, a Redis cache, `TICKETING_AUTH` settings.
+- 401 for bad tokens vs **503 `auth_unavailable`** when keys can't be obtained.
+- Live check: 41 authenticated calls caused 2 JWKS fetches. With the User Service stopped, services kept authenticating, including a restarted one (keys from Redis).
+- Fixed a flaky Phase 4 test (it read the clock twice).
+- **Not yet:** revocation events reaching other services (Phase 7). Until then, Event/Search/Booking accept a revoked user's token for ≤ 5 min.

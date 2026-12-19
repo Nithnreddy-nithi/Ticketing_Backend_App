@@ -1,6 +1,6 @@
 # API Contracts (planned)
 
-Status: **User Service implemented (Phases 3–4). Everything else is planned.** The implementing phase is shown in brackets. All endpoints are under `/api/v1` unless noted. Errors use a single shape:
+Status: **User Service implemented (Phases 3–4). `whoami` on every other service (Phase 5). Everything else is planned.** The implementing phase is shown in brackets. All endpoints are under `/api/v1` unless noted. Errors use a single shape:
 
 ```json
 { "error": { "code": "seat_unavailable", "message": "2 of 3 seats are no longer available", "details": {...} }, "request_id": "..." }
@@ -66,6 +66,11 @@ Auth legend: **anon** · **any** (any valid token) · **cust** · **org** · **a
 | POST | `/admin/reconcile` | admin | Inventory reconciliation [20] |
 
 ² Booking does not know show ownership, because ownership lives in the Event Service. Phase 10 decides between copying `organizer_id` into `ShowInventory` from `show.published` (preferred, since it is already in the event) and limiting this endpoint to admins.
+
+## Auth diagnostics (Event, Search, Booking) ✅
+| GET | `/api/v1/auth/whoami` | any | Identity as THIS service sees it (`id`, `role`, token `jti/iat/exp`), verified locally from the cached JWKS [5] |
+
+401 codes: `not_authenticated`, `token_invalid`, `token_expired`, `token_malformed`, `token_revoked`. **503 `auth_unavailable`**: keys can't be obtained; the client should keep its token and retry.
 
 ## Health (all services) ✅
 `GET /health/live` (process up; never checks dependencies) · `GET /health/ready` (dependencies; 503 only when a *critical* one is down, `degraded` when an optional one is) [2]

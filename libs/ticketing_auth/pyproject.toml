@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ticketing-auth"
+version = "0.1.0"
+description = "Decentralised JWT verification for ticketing services: JWKS cache, verifier, DRF authentication, role permissions."
+requires-python = ">=3.12"
+dependencies = [
+    "Django>=5.2,<5.3",
+    "djangorestframework>=3.15",
+    "PyJWT[crypto]>=2.9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
