@@ -27,6 +27,7 @@ Each service has **its own database**. They don't share tables.
 | 06 | [Quick reference](06-glossary-and-self-check.md) | Short definitions and quiz questions |
 | 07 | [Other services checking tokens](07-decentralised-auth.md) | How Event/Booking know who you are (Phase 5) |
 | 08 | [Phase 6: the Event Service, explained](08-transactions-and-invariants.md) | Walkthrough of venues → events → shows, with transactions, ACID, locks, invariants and communication explained where they happen |
+| 09 | [Phase 6: every endpoint, complete code](09-phase-6-complete-walkthrough.md) | Each endpoint: request body, view, serializer, service, the real SQL, the real response, errors |
 
 ## How to study
 

@@ -198,7 +198,8 @@ def create_show(*, event_id, venue: Venue, starts_at, ends_at, high_demand=False
         show = Show.objects.create(
             event=event, venue=venue, starts_at=starts_at, ends_at=ends_at, high_demand=high_demand
         )
-        _replace_prices(show, prices)
+        # New show: nothing to delete first, just one bulk INSERT.
+        ShowPrice.objects.bulk_create([ShowPrice(show=show, category_code=c, amount=a) for c, a in prices.items()])
     return show
 
 
@@ -222,8 +223,11 @@ def update_show(*, show_id, expected_version: int, changes: dict, prices: dict |
         if prices is not None:
             _validate_prices_against_venue(show.venue, prices)
             _replace_prices(show, prices)
+        # Python-side `version += 1` is safe HERE because we hold the row lock
+        # (FOR UPDATE); update_event has no lock, so it uses F("version") + 1.
         show.version += 1
-        show.save()
+        # update_fields: write only what changed, not every column of the row.
+        show.save(update_fields=[*changes.keys(), "version", "updated_at"])
     return show
 
 
