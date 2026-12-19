@@ -1,6 +1,6 @@
 """Event Service settings (Phase 2 skeleton: health, errors, request IDs).
 
-Domain apps arrive in Phase 6, JWT verification via ticketing_auth (Phase 5).
+Domain app `events` added in Phase 6, JWT verification via ticketing_auth (Phase 5).
 """
 
 from pathlib import Path
@@ -21,7 +21,9 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,event-serv
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
+    "django.contrib.postgres",   # ExclusionConstraint, range fields
     "rest_framework",
+    "events",                    # Phase 6: venues, events, shows, prices
 ]
 
 MIDDLEWARE = [
@@ -78,6 +80,8 @@ REST_FRAMEWORK = {
     # explicitly opts out with AllowAny (e.g. public search, availability).
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "UNAUTHENTICATED_USER": None,
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
+    "PAGE_SIZE": 50,
 }
 
 LANGUAGE_CODE = "en-us"

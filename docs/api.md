@@ -1,6 +1,6 @@
 # API Contracts (planned)
 
-Status: **User Service implemented (Phases 3–4). `whoami` on every other service (Phase 5). Everything else is planned.** The implementing phase is shown in brackets. All endpoints are under `/api/v1` unless noted. Errors use a single shape:
+Status: **User Service (Phases 3–4), `whoami` everywhere (Phase 5), Event Service (Phase 6) implemented. Search and Booking endpoints are planned.** The implementing phase is shown in brackets. All endpoints are under `/api/v1` unless noted. Errors use a single shape:
 
 ```json
 { "error": { "code": "seat_unavailable", "message": "2 of 3 seats are no longer available", "details": {...} }, "request_id": "..." }
@@ -28,19 +28,23 @@ Auth legend: **anon** · **any** (any valid token) · **cust** · **org** · **a
 ## Event Service (:8002)
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/categories` | anon | List categories [6] |
-| POST | `/categories` | admin | Create a category [6] |
-| POST | `/venues` | org | Create a venue + layout [6] |
-| GET | `/venues/{id}` | anon | Venue details [6] |
-| POST | `/events` | org | Create a draft event [6] |
-| GET | `/events` | org/admin | Own events (admin: all), any status [6] |
-| GET | `/events/{id}` | anon (published) / own (draft) | Event details [6] |
-| PATCH | `/events/{id}` | own | Update a draft or published event's descriptive fields [6] |
-| POST | `/events/{id}/publish` | own | Publish → `event.published` [6/7] |
-| POST | `/events/{id}/cancel` | own | Cancel → `event.cancelled` (cascades to shows) [6/7] |
-| POST | `/events/{id}/shows` | own | Schedule a show with prices [6] |
-| POST | `/shows/{id}/publish` | own | → `show.published` (with layout) [6/7] |
-| POST | `/shows/{id}/cancel` | own | → `show.cancelled` [6/7] |
+| GET | `/categories` | anon | List categories ✅ |
+| POST | `/categories` | admin | Create a category (409 `category_exists`) ✅ |
+| GET | `/venues` | org/admin | Own venues (admin: all), paginated ✅ |
+| POST | `/venues` | org/admin | Create a venue + layout in one transaction (422 `capacity_too_large`) ✅ |
+| GET | `/venues/{id}` | anon | Venue details incl. compact layout ✅ |
+| POST | `/events` | org/admin | Create a draft event; owner = caller ✅ |
+| GET | `/events?status=` | org/admin | Own events (admin: all), any status ✅ |
+| GET | `/events/{id}` | anon for non-draft; owner/admin for draft (others get 404) ✅ |
+| PATCH | `/events/{id}` | own | Body must include `version` (optimistic locking; 409 `version_conflict`) ✅ |
+| POST | `/events/{id}/publish` | own | draft → published; idempotent ✅ (event emission: Phase 7) |
+| POST | `/events/{id}/cancel` | own | Cancels the event **and all its shows** atomically; idempotent ✅ |
+| GET | `/events/{id}/shows` | anon (published shows) / owner (all) ✅ |
+| POST | `/events/{id}/shows` | own | Draft show with prices (422 `venue_not_owned`, `show_in_past`, `unknown_price_category`) ✅ |
+| GET | `/shows/{id}` | anon for public, owner for drafts ✅ |
+| PATCH | `/shows/{id}` | own | Draft only; `version` required; may replace prices ✅ |
+| POST | `/shows/{id}/publish` | own | 422 `event_not_published` / `prices_incomplete` / `show_in_past`; 409 `venue_double_booked` ✅ |
+| POST | `/shows/{id}/cancel` | own | Idempotent ✅ |
 
 ## Search Service (:8003)
 | Method | Path | Auth | Purpose |

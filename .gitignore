@@ -26,3 +26,6 @@ data/
 # Python packaging build artifacts (pip install -e)
 *.egg-info/
 build/
+
+# Local Redis snapshots
+dump.rdb

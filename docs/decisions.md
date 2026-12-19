@@ -114,3 +114,19 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 ## ADR-022 Revocation check fails open; JWKS fails closed — Accepted (Phase 5)
 **Decision.** If Redis is down, revocation cut-offs are skipped and logged. If keys are unavailable, requests are refused.
 **Why.** A missed revocation is bounded by the 5-minute token TTL. Accepting tokens without verifying signatures has no bound.
+
+## ADR-023 Concurrency tool per use-case — Accepted (Phase 6)
+**Decision.** Compare-and-set UPDATE for single-row transitions, an optimistic `version` for user edits, `SELECT FOR UPDATE` for multi-row decisions, and DB constraints for cross-row invariants. Isolation stays at Read Committed.
+**Alternatives.** Serializable everywhere: simpler reasoning, but every caller needs retry loops and abort rates rise under load.
+**Consequences.** Each use-case documents its tool. Lock order is fixed: event before show.
+
+## ADR-024 Exclusion constraint for venue scheduling — Accepted (Phase 6)
+**Decision.** `EXCLUDE USING gist (venue_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&) WHERE status = 'published'`.
+**Why.** "No overlap" spans different rows, so an app check would suffer write skew under Read Committed. Requires `btree_gist` (a trusted extension).
+
+## ADR-025 Venue layout is immutable — Accepted (Phase 6)
+**Decision.** No edit endpoint for sections and rows. A changed layout means a new venue.
+**Why.** Booking builds seat inventory from the layout. Mutating it under published shows would desynchronise inventory, and `capacity` (denormalised) stays correct by construction.
+
+## ADR-026 409 for state conflicts, 422 for business-rule violations — Accepted (Phase 6)
+**Decision.** 409: `version_conflict`, `invalid_state_transition`, `venue_double_booked`. 422: well-formed requests that break a rule (`prices_incomplete`, `show_in_past`, `venue_not_owned`). 400: malformed input.

@@ -2,7 +2,7 @@
 
 A production-oriented ticket booking backend (in the style of BookMyShow or Ticketmaster), built one phase at a time to learn microservices, distributed systems and system design.
 
-> **Current status: Phases 1–5 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`; they have no domain code yet. Tests: 144 passing (61 User, 13 Event, 14 Search, 13 Booking, 43 `ticketing_auth`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
+> **Current status: Phases 1–6 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`. The **Event Service** manages categories, venues with seating layouts, events, shows and prices (Phase 6). Search and Booking have no domain code yet. Tests: 188 passing (61 User, 57 Event, 14 Search, 13 Booking, 43 `ticketing_auth`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
 
 ## Quick start (Windows PowerShell)
 
@@ -19,7 +19,7 @@ docker compose exec user-service pytest -q
 
 Deep dive: [User Service guide](docs/services/user-service.md).
 
-📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → chapter 07): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
+📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → 07, Phase 6 transactions/ACID/invariants → 08): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
 
 ## Services
 
@@ -85,7 +85,7 @@ ticket-booking/
 ├── libs/ticketing_auth/       # decentralised JWT verification (Phase 5) ✅
 ├── services/
 │   ├── user_service/          # Phases 3–4 ✅
-│   ├── event_service/         # Phase 6
+│   ├── event_service/         # Phase 6 ✅
 │   ├── search_service/        # Phases 8–9
 │   └── booking_service/       # Phases 10–18
 ├── infra/postgres/init/       # 4 DBs + 4 roles (Phase 2) ✅
@@ -105,7 +105,7 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 | 3 | User Service: custom user model, registration, Argon2id, roles, account/admin APIs | ✅ Done |
 | 4 | User Service: RS256 JWT, JWKS, key rotation, refresh rotation + reuse detection, logout | ✅ Done |
 | 5 | Shared `ticketing_auth` library: decentralised verification, permissions | ✅ Done |
-| 6 | Event Service models and APIs (with organizer ownership) | Planned |
+| 6 | Event Service models and APIs (with organizer ownership) | ✅ Done |
 | 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | Planned |
 | 8 | Search Service and Elasticsearch indexing | Planned |
 | 9 | Advanced search and index synchronisation (dedupe, ordering, reindex) | Planned |
@@ -161,3 +161,16 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 - Live check: 41 authenticated calls caused 2 JWKS fetches. With the User Service stopped, services kept authenticating, including a restarted one (keys from Redis).
 - Fixed a flaky Phase 4 test (it read the clock twice).
 - **Not yet:** revocation events reaching other services (Phase 7). Until then, Event/Search/Booking accept a revoked user's token for ≤ 5 min.
+
+### Phase 6 — Event Service
+- Models: Category, Venue (+ sections, rows, computed capacity, immutable layout), Event, Show, ShowPrice. Organizer is an external UUID with no FK.
+- 16 business invariants, each enforced at the lowest possible layer: CHECK/UNIQUE constraints, a **PostgreSQL exclusion constraint** (no overlapping published shows per venue, using `btree_gist` and a half-open `tstzrange`), and service-level rules under locks.
+- All four concurrency tools in real use:
+  - compare-and-set UPDATE (`publish_event`)
+  - optimistic `version` (PATCH)
+  - `SELECT FOR UPDATE` with a fixed lock order of event before show (`cancel_event`, `create_show`, `publish_show`)
+  - DB constraints as the final arbiter
+- State machine draft → published → cancelled, idempotent transitions, cascade cancel in one transaction.
+- Ownership: drafts return 404 to non-owners, public resources return 403 to non-owners; the owner always comes from the token.
+- 57 tests, including 4 real-thread race tests (each passed 10 out of 10 runs). Live run against real User and Event services.
+- **Not yet:** publishing domain events (`show.published` etc.). Phase 7 adds the transactional outbox.

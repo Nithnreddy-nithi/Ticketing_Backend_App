@@ -9,7 +9,7 @@ A ticket booking backend, like BookMyShow. It is split into **4 small apps** (we
 | Service | Its job | Status |
 |---|---|---|
 | **User** | Sign up, log in, give out "tokens" | ✅ Done |
-| **Event** | Concerts, venues, seats, prices | Only the empty shell |
+| **Event** | Concerts, venues, seats, prices | ✅ Done (Phase 6) |
 | **Search** | Find events fast | Only the empty shell |
 | **Booking** | Hold and book seats | Only the empty shell |
 
@@ -26,6 +26,7 @@ Each service has **its own database**. They don't share tables.
 | 05 | [One request, step by step](05-request-walkthrough.md) | What happens when you call the API |
 | 06 | [Quick reference](06-glossary-and-self-check.md) | Short definitions and quiz questions |
 | 07 | [Other services checking tokens](07-decentralised-auth.md) | How Event/Booking know who you are (Phase 5) |
+| 08 | [Transactions, concurrency & invariants](08-transactions-and-invariants.md) | ACID, isolation levels, locks, constraints, communication, interview Q&A (Phase 6) |
 
 ## How to study
 
