@@ -22,6 +22,9 @@ from django.utils import timezone
 from rest_framework import status
 from ticketing_common.errors import ApiError
 
+from ticketing_events.outbox import record_event
+
+from .messages import event_payload, show_published_payload
 from .models import Category, Event, Show, ShowPrice, Status, Venue, VenueRow, VenueSection
 
 logger = logging.getLogger(__name__)
@@ -111,17 +114,20 @@ def update_event(*, event_id, expected_version: int, changes: dict) -> Event:
     409 instead of silently overwriting their change (a "lost update").
     """
     now = timezone.now()
-    updated = (
-        Event.objects.filter(pk=event_id, version=expected_version)
-        .exclude(status=Status.CANCELLED)
-        # .update() bypasses auto_now, so updated_at is set explicitly.
-        .update(**changes, version=F("version") + 1, updated_at=now)
-    )
-    current = Event.objects.get(pk=event_id)
-    if updated == 0:
-        if current.status == Status.CANCELLED:
-            raise InvalidTransition("Cancelled events cannot be edited.")
-        raise VersionConflict(details={"current_version": current.version})
+    with transaction.atomic():   # the UPDATE and its outbox row commit together
+        updated = (
+            Event.objects.filter(pk=event_id, version=expected_version)
+            .exclude(status=Status.CANCELLED)
+            # .update() bypasses auto_now, so updated_at is set explicitly.
+            .update(**changes, version=F("version") + 1, updated_at=now)
+        )
+        current = Event.objects.select_related("category").get(pk=event_id)
+        if updated == 0:
+            if current.status == Status.CANCELLED:
+                raise InvalidTransition("Cancelled events cannot be edited.")
+            raise VersionConflict(details={"current_version": current.version})
+        record_event("event.updated", aggregate_type="event", aggregate_id=current.id,
+                     aggregate_version=current.version, payload=event_payload(current))
     return current
 
 
@@ -134,13 +140,16 @@ def publish_event(*, event_id) -> Event:
     no-op success (idempotent), so client retries are safe.
     """
     now = timezone.now()
-    updated = Event.objects.filter(pk=event_id, status=Status.DRAFT).update(
-        status=Status.PUBLISHED, published_at=now, version=F("version") + 1, updated_at=now
-    )
-    event = Event.objects.get(pk=event_id)
-    if updated == 0 and event.status != Status.PUBLISHED:
-        raise InvalidTransition(f"Cannot publish an event that is {event.status}.")
-    # Phase 7: in the SAME transaction, write event.published to the outbox.
+    with transaction.atomic():
+        updated = Event.objects.filter(pk=event_id, status=Status.DRAFT).update(
+            status=Status.PUBLISHED, published_at=now, version=F("version") + 1, updated_at=now
+        )
+        event = Event.objects.select_related("category").get(pk=event_id)
+        if updated == 0 and event.status != Status.PUBLISHED:
+            raise InvalidTransition(f"Cannot publish an event that is {event.status}.")
+        if updated == 1:   # only the call that actually changed state announces it
+            record_event("event.published", aggregate_type="event", aggregate_id=event.id,
+                         aggregate_version=event.version, payload=event_payload(event))
     return event
 
 
@@ -160,11 +169,15 @@ def cancel_event(*, event_id) -> Event:
         event.status, event.cancelled_at = Status.CANCELLED, now
         event.version += 1
         event.save(update_fields=["status", "cancelled_at", "version", "updated_at"])
-        cancelled = (
-            Show.objects.filter(event=event)
-            .exclude(status=Status.CANCELLED)
-            .update(status=Status.CANCELLED, cancelled_at=now, version=F("version") + 1, updated_at=now)
+        to_cancel = Show.objects.filter(event=event).exclude(status=Status.CANCELLED)
+        show_ids = [str(i) for i in to_cancel.values_list("id", flat=True)]
+        cancelled = to_cancel.update(
+            status=Status.CANCELLED, cancelled_at=now, version=F("version") + 1, updated_at=now
         )
+        # ONE event for the whole cascade; consumers drop every listed show.
+        record_event("event.cancelled", aggregate_type="event", aggregate_id=event.id,
+                     aggregate_version=event.version,
+                     payload={"event_id": str(event.id), "show_ids": show_ids, "cancelled_at": now.isoformat()})
     logger.info("event cancelled", extra={"event_id": str(event_id), "shows_cancelled": cancelled})
     return event
 
@@ -244,7 +257,7 @@ def publish_show(*, show_id) -> Show:
     with transaction.atomic():
         event_id = Show.objects.values_list("event_id", flat=True).get(pk=show_id)
         event = Event.objects.select_for_update().get(pk=event_id)
-        show = Show.objects.select_for_update(of=("self",)).select_related("venue").get(pk=show_id)
+        show = Show.objects.select_for_update(of=("self",)).select_related("venue", "event__category").get(pk=show_id)
 
         if show.status == Status.PUBLISHED:
             return show  # idempotent retry
@@ -270,7 +283,9 @@ def publish_show(*, show_id) -> Show:
             if _constraint_name(exc) == "shows_no_overlap_per_venue":
                 raise VenueDoubleBooked() from exc
             raise
-    # Phase 7: outbox show.published {..., layout: venue.compact_layout(), prices}
+        # Same transaction: if anything above failed, this row never exists.
+        record_event("show.published", aggregate_type="show", aggregate_id=show.id,
+                     aggregate_version=show.version, payload=show_published_payload(show))
     return show
 
 
@@ -285,6 +300,9 @@ def cancel_show(*, show_id) -> Show:
         show.status, show.cancelled_at = Status.CANCELLED, now
         show.version += 1
         show.save(update_fields=["status", "cancelled_at", "version", "updated_at"])
+        record_event("show.cancelled", aggregate_type="show", aggregate_id=show.id,
+                     aggregate_version=show.version,
+                     payload={"show_id": str(show.id), "event_id": str(show.event_id), "cancelled_at": now.isoformat()})
     return show
 
 

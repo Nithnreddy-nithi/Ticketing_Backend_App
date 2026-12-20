@@ -70,6 +70,16 @@ TICKETING_AUTH = {
 
 HEALTH_CHECKS = {"database": "critical", "redis": "optional", "rabbitmq": "optional"}
 
+
+# Phase 7: domain events. Consumes revocations so a revoked user's old tokens
+# are rejected here within about a second (not after up to 5 minutes).
+TICKETING_EVENTS = {
+    "PRODUCER": "booking-service",
+    "EXCHANGE": "booking.events",
+    "CONSUMER_QUEUE": "booking-service.user-events",
+    "HANDLERS": {"user.tokens_revoked": "ticketing_auth.events.handle_tokens_revoked"},
+}
+
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "ticketing_common.errors.api_exception_handler",
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
@@ -90,4 +100,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
+    # pika logs every socket step at INFO; keep only its warnings and errors.
+    "loggers": {"pika": {"level": "WARNING"}},
 }

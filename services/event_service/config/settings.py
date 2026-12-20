@@ -24,6 +24,7 @@ INSTALLED_APPS = [
     "django.contrib.postgres",   # ExclusionConstraint, range fields
     "rest_framework",
     "events",                    # Phase 6: venues, events, shows, prices
+    "ticketing_events",          # Phase 7: outbox + processed_messages
 ]
 
 MIDDLEWARE = [
@@ -72,6 +73,16 @@ TICKETING_AUTH = {
 
 HEALTH_CHECKS = {"database": "critical", "redis": "optional", "rabbitmq": "optional"}
 
+# Phase 7: domain events.
+#   produces → event.events  (event.published/updated/cancelled, show.published/cancelled)
+#   consumes ← event-service.user-events  (revocations: a demoted organizer loses access in ~1 s)
+TICKETING_EVENTS = {
+    "PRODUCER": "event-service",
+    "EXCHANGE": "event.events",
+    "CONSUMER_QUEUE": "event-service.user-events",
+    "HANDLERS": {"user.tokens_revoked": "ticketing_auth.events.handle_tokens_revoked"},
+}
+
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "ticketing_common.errors.api_exception_handler",
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
@@ -94,4 +105,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
+    # pika logs every socket step at INFO; keep only its warnings and errors.
+    "loggers": {"pika": {"level": "WARNING"}},
 }

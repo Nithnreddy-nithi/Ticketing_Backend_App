@@ -28,6 +28,7 @@ Each service has **its own database**. They don't share tables.
 | 07 | [Other services checking tokens](07-decentralised-auth.md) | How Event/Booking know who you are (Phase 5) |
 | 08 | [Phase 6: the Event Service, explained](08-transactions-and-invariants.md) | Walkthrough of venues → events → shows, with transactions, ACID, locks, invariants and communication explained where they happen |
 | 09 | [Phase 6: every endpoint, complete code](09-phase-6-complete-walkthrough.md) | Each endpoint: request body, view, serializer, service, the real SQL, the real response, errors |
+| 10 | [Phase 7: events between services](10-phase-7-events-and-outbox.md) | One message's journey: outbox, relay, RabbitMQ routing, idempotent consumer, DLQ, with real outputs |
 
 ## How to study
 

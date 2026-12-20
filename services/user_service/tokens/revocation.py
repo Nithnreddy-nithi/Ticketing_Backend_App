@@ -5,6 +5,8 @@ import logging
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
+from ticketing_events.outbox import record_event
+
 from .models import RefreshToken
 
 logger = logging.getLogger(__name__)
@@ -13,8 +15,8 @@ logger = logging.getLogger(__name__)
 def revoke_all_sessions(user, *, reason: str):
     """Revoke every refresh token and cut off every access token issued so far.
 
-    Call inside the caller's transaction so the cut-off commits atomically with
-    the change that caused it (password, role, status).
+    MUST run inside the caller's transaction (record_event enforces it), so the
+    cut-off and its outbox event commit atomically with the change that caused it.
 
     Why whole seconds: JWT `iat` is an integer. With a microsecond cut-off of
     12:00:00.400, a fresh login at 12:00:00.900 gets iat=12:00:00, which is
@@ -22,8 +24,8 @@ def revoke_all_sessions(user, *, reason: str):
     to 12:00:00 accepts it. The price: a token issued earlier in that same
     second also survives. That window of at most 1 s is accepted and documented.
 
-    Phase 7 adds: write `user.tokens_revoked {user_id, revoked_before}` to the
-    outbox here, so Event/Search/Booking learn about the cut-off.
+    Also writes `user.tokens_revoked` to the outbox (Phase 7), so the other
+    services learn about the cut-off within about a second.
     """
     now = timezone.now()
     cutoff = now.replace(microsecond=0)
@@ -31,6 +33,16 @@ def revoke_all_sessions(user, *, reason: str):
     user.tokens_valid_after = cutoff
     revoked = RefreshToken.objects.filter(user_id=user.pk, revoked_at__isnull=True).update(
         revoked_at=now, revoked_reason=reason
+    )
+    # Tell Event/Search/Booking, in the SAME transaction (outbox). The users
+    # table has no version column; the cut-off itself only ever grows, so its
+    # Unix time is a natural, monotonic aggregate_version.
+    record_event(
+        "user.tokens_revoked",
+        aggregate_type="user",
+        aggregate_id=user.pk,
+        aggregate_version=int(cutoff.timestamp()),
+        payload={"user_id": str(user.pk), "revoked_before": int(cutoff.timestamp()), "reason": reason},
     )
     logger.info(
         "sessions revoked",

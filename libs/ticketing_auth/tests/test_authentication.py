@@ -220,3 +220,35 @@ def test_owner_or_admin_object_permission(keys):
 
 def test_shared_cache_is_cleared_between_tests():
     assert cache.get("auth:jwks") is None
+
+
+# ------------------------------------------------------------- Phase 7
+def test_tokens_revoked_event_handler_records_cutoff(keys):
+    from ticketing_auth.events import handle_tokens_revoked
+
+    user_id = uuid.uuid4()
+    iat = int(time.time()) - 30
+    handle_tokens_revoked({"payload": {"user_id": str(user_id), "revoked_before": iat + 10}})
+    assert code(call(WhoAmI, make_token(sub=user_id, iat=iat))) == "token_revoked"
+
+
+def test_record_revocation_is_atomic_max_on_real_redis(monkeypatch):
+    """With Django's RedisCache, record_revocation runs a Lua script: one atomic
+    'keep the larger value' step, and the value is readable via cache.get()."""
+    redis = pytest.importorskip("redis")
+    try:
+        redis.Redis().ping()
+    except Exception:  # noqa: BLE001
+        pytest.skip("Redis not reachable")
+    from django.core.cache.backends.redis import RedisCache
+
+    from ticketing_auth import revocation
+
+    cache = RedisCache("redis://localhost:6379/15", {"KEY_PREFIX": "authtest"})
+    monkeypatch.setattr(revocation, "_cache", lambda: cache)
+    user_id = uuid.uuid4()
+    assert revocation.record_revocation(user_id, 2000) == 2000
+    assert revocation.record_revocation(user_id, 1000) == 2000     # older event ignored
+    assert revocation.record_revocation(user_id, 3000) == 3000
+    assert revocation.revoked_before(user_id) == 3000              # Django reads what Lua wrote
+    cache.clear()

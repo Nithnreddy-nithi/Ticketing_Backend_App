@@ -51,7 +51,7 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 **Alternatives.** *Kafka* (replay and partition ordering are nice, but excluded by scope). *Redis Streams* (would mix concerns with the locking/queue Redis).
 **Consequences.** Consumers must be idempotent and must tolerate reordering, so every event carries `event_id` and `aggregate_version`.
 
-## ADR-010 Transactional outbox + relay — Accepted
+## ADR-010 Transactional outbox + relay — Accepted (implemented Phase 7, as a dedicated relay process instead of Celery Beat)
 **Decision.** Each producing service writes events to an `outbox` table in the same transaction as the state change. A relay process (a Celery Beat task first, perhaps a dedicated loop later) publishes with `SELECT … FOR UPDATE SKIP LOCKED`.
 **Alternatives.** *Publish in `transaction.on_commit`* (loses events if the process dies after commit). *CDC with Debezium* (more infrastructure).
 **Consequences.** Publishing is delayed by the relay interval (~1 s). Duplicates are possible if the relay crashes after publishing and before marking the row, so consumers deduplicate.
@@ -130,3 +130,21 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 
 ## ADR-026 409 for state conflicts, 422 for business-rule violations — Accepted (Phase 6)
 **Decision.** 409: `version_conflict`, `invalid_state_transition`, `venue_double_booked`. 422: well-formed requests that break a rule (`prices_incomplete`, `show_in_past`, `venue_not_owned`). 400: malformed input.
+
+## ADR-027 Dedicated relay and consumer processes, not Celery — Accepted (Phase 7)
+**Decision.** `run_outbox_relay` and `consume_events` are plain management commands, each running in its own container.
+**Alternatives.** A Celery Beat task polling the outbox: adds a scheduler and a result backend just to run a loop. Celery returns in Phase 17 for scheduled jobs.
+**Consequences.** Each worker scales and restarts independently. Graceful SIGTERM handling and a reconnect loop are our responsibility (implemented).
+
+## ADR-028 Topology declared centrally, queues created before their consumers exist — Accepted (Phase 7)
+**Decision.** One `topology.py` lists every exchange, queue and binding. Every relay and consumer declares all of it (idempotent).
+**Why.** Messages published to an exchange with no bound queue are dropped. Search and Booking consumers arrive later, and their events must wait.
+**Consequences.** One file couples the services' queue names; it is reviewed like an API contract.
+
+## ADR-029 Quorum queues, delivery limit 5, per-queue DLQ — Accepted (Phase 7)
+**Decision.** `x-queue-type=quorum`, `x-delivery-limit=5`, `x-dead-letter-exchange=dlx` → `<queue>.dlq`. Unparseable messages are rejected straight to the DLQ.
+**Consequences.** A broken handler can't block a queue forever. Note: requeue-based "peeking" counts toward the limit.
+
+## ADR-030 Idempotent consumers: dedupe row in the same transaction, ack after commit — Accepted (Phase 7)
+**Decision.** Insert `processed_messages(event_id)` in a savepoint, run the handler, commit, then ack. A duplicate key → skip and ack.
+**Consequences.** At-least-once delivery becomes effectively-once processing. Side effects outside the DB (Redis) must be idempotent themselves.

@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import update_last_login
+from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from rest_framework import status
@@ -76,7 +77,8 @@ class LogoutAllView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        revoke_all_sessions(request.user, reason="logout_all")
+        with transaction.atomic():   # cut-off + refresh revocation + outbox event: all or nothing
+            revoke_all_sessions(request.user, reason="logout_all")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

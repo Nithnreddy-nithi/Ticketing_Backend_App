@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "accounts",  # Phase 3: users, roles, account management
     "tokens",  # Phase 4: signing keys, JWT, refresh tokens, JWKS
+    "ticketing_events",  # Phase 7: outbox_messages / processed_messages tables
 ]
 
 MIDDLEWARE = [
@@ -70,6 +71,10 @@ CACHES = {
 }
 
 HEALTH_CHECKS = {"database": "critical", "redis": "optional", "rabbitmq": "optional"}
+
+# Phase 7: domain events. This service PRODUCES to the user.events exchange.
+# RabbitMQ stays optional for the API: events wait in the outbox while it's down.
+TICKETING_EVENTS = {"PRODUCER": "user-service", "EXCHANGE": "user.events"}
 
 # ------------------------------------------------------------------ auth
 AUTH_USER_MODEL = "accounts.User"
@@ -132,4 +137,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
+    # pika logs every socket step at INFO; keep only its warnings and errors.
+    "loggers": {"pika": {"level": "WARNING"}},
 }

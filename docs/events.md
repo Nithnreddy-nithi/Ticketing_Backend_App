@@ -1,6 +1,6 @@
 # Domain Events (planned)
 
-Status: **planned, not implemented** (Phases 7–10).
+Status: **implemented in Phase 7** for producers (User, Event) and for `user.tokens_revoked` consumers (Event, Search, Booking). Search consumes catalogue events in Phase 8, Booking in Phase 10. Their queues already exist and hold events until then.
 
 ## Envelope
 
@@ -60,5 +60,11 @@ Compact layout example (≈1 KB for a 50,000-seat arena):
 ## Consumer rules
 1. **Dedupe**: insert `event_id` into `processed_event` in the same DB transaction as the side effect. A unique violation means the event was already handled, so ack and skip.
 2. **Ordering**: apply only if `aggregate_version > stored_version`. Otherwise ack and skip (stale).
-3. **Poison messages**: after N retries with backoff, reject without requeue, which sends the message to the DLQ. Alert on DLQ depth.
+3. **Poison messages**: quorum queues with `x-delivery-limit: 5`. After 5 failed redeliveries RabbitMQ dead-letters the message to `<queue>.dlq`. Unparseable messages are rejected straight to the DLQ. Alert on DLQ depth.
 4. **Ack after commit**, never before.
+
+## Implementation notes (Phase 7)
+- Producer: `record_event()` inside the business transaction → `outbox_messages`. The relay (`manage.py run_outbox_relay`) publishes with confirms, `delivery_mode=2` and `mandatory=True`.
+- Consumer: `manage.py consume_events`. Dedupe row in `processed_messages` in the same transaction as the handler; ack after commit; prefetch 10.
+- Topology: `libs/ticketing_events/src/ticketing_events/topology.py`, declared idempotently by every relay and consumer.
+- `user.*` events use the revocation cut-off's Unix time as `aggregate_version` (the users table has no version column; the cut-off only grows).

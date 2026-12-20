@@ -24,9 +24,37 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install
-        run: pip install ./libs/ticketing_common ./libs/${{ matrix.lib }} pytest==9.2.0
+        run: pip install ./libs/ticketing_common ./libs/ticketing_auth ./libs/${{ matrix.lib }} pytest==9.2.0
       - name: Tests
         working-directory: libs/${{ matrix.lib }}
+        run: pytest -q
+
+  lib-events:
+    # The outbox/relay/consumer library is tested against REAL PostgreSQL and RabbitMQ.
+    name: lib (ticketing_events)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: events_lib }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+      rabbitmq:
+        image: rabbitmq:3.13-alpine
+        env: { RABBITMQ_DEFAULT_USER: ticketing, RABBITMQ_DEFAULT_PASS: ticketing_pw }
+        ports: ["5672:5672"]
+        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      RABBITMQ_URL: amqp://ticketing:ticketing_pw@localhost:5672/%2F
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install ./libs/ticketing_common ./libs/ticketing_events pytest==9.2.0 pytest-django==4.14.0
+      - working-directory: libs/ticketing_events
         run: pytest -q
 
   test:
@@ -65,7 +93,7 @@ jobs:
 
       - name: Install
         run: |
-          pip install ./libs/ticketing_common ./libs/ticketing_auth
+          pip install ./libs/ticketing_common ./libs/ticketing_auth ./libs/ticketing_events
           pip install -r services/${{ matrix.service }}/requirements.txt -r services/${{ matrix.service }}/requirements-dev.txt
 
       - name: Migrations are up to date

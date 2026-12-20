@@ -22,6 +22,13 @@ x-service-common: &service-common
     retries: 5
     start_period: 20s
 
+# Background workers (Phase 7): same image as their service, different command.
+# They start only after their API container is healthy, so migrations have run
+# (a consumer must never process a message before its tables exist).
+x-worker: &worker
+  restart: unless-stopped
+  init: true          # forwards SIGTERM properly → graceful shutdown
+
 x-common-env: &common-env
   DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
   DB_HOST: postgres
@@ -102,7 +109,7 @@ services:
       context: .
       dockerfile: services/user_service/Dockerfile
       args: { INSTALL_DEV: "true" }
-    environment:
+    environment: &user-env
       <<: *common-env
       SERVICE_NAME: user-service
       DJANGO_SECRET_KEY: ${USER_SERVICE_SECRET_KEY:-dev-insecure-user-service-secret}
@@ -119,7 +126,7 @@ services:
       context: .
       dockerfile: services/event_service/Dockerfile
       args: { INSTALL_DEV: "true" }
-    environment:
+    environment: &event-env
       <<: *common-env
       SERVICE_NAME: event-service
       DJANGO_SECRET_KEY: ${EVENT_SERVICE_SECRET_KEY:-dev-insecure-event-service-secret}
@@ -140,7 +147,7 @@ services:
       context: .
       dockerfile: services/search_service/Dockerfile
       args: { INSTALL_DEV: "true" }
-    environment:
+    environment: &search-env
       <<: *common-env
       SERVICE_NAME: search-service
       DJANGO_SECRET_KEY: ${SEARCH_SERVICE_SECRET_KEY:-dev-insecure-search-service-secret}
@@ -157,7 +164,7 @@ services:
       context: .
       dockerfile: services/booking_service/Dockerfile
       args: { INSTALL_DEV: "true" }
-    environment:
+    environment: &booking-env
       <<: *common-env
       SERVICE_NAME: booking-service
       DJANGO_SECRET_KEY: ${BOOKING_SERVICE_SECRET_KEY:-dev-insecure-booking-service-secret}
@@ -166,6 +173,52 @@ services:
       DB_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_svc_pw}
       JWKS_URL: http://user-service:8000/.well-known/jwks.json
     ports: ["8004:8000"]
+
+  # ------------------------------------------------------------- workers (Phase 7)
+  user-outbox-relay:
+    <<: *worker
+    build: { context: ., dockerfile: services/user_service/Dockerfile }
+    environment: *user-env
+    command: ["python", "manage.py", "run_outbox_relay"]
+    depends_on:
+      user-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  event-outbox-relay:
+    <<: *worker
+    build: { context: ., dockerfile: services/event_service/Dockerfile }
+    environment: *event-env
+    command: ["python", "manage.py", "run_outbox_relay"]
+    depends_on:
+      event-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  event-consumer:
+    <<: *worker
+    build: { context: ., dockerfile: services/event_service/Dockerfile }
+    environment: *event-env
+    command: ["python", "manage.py", "consume_events"]
+    depends_on:
+      event-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  search-consumer:
+    <<: *worker
+    build: { context: ., dockerfile: services/search_service/Dockerfile }
+    environment: *search-env
+    command: ["python", "manage.py", "consume_events"]
+    depends_on:
+      search-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  booking-consumer:
+    <<: *worker
+    build: { context: ., dockerfile: services/booking_service/Dockerfile }
+    environment: *booking-env
+    command: ["python", "manage.py", "consume_events"]
+    depends_on:
+      booking-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
 
 volumes:
   pgdata:

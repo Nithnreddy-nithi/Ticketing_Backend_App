@@ -2,7 +2,7 @@
 
 A production-oriented ticket booking backend (in the style of BookMyShow or Ticketmaster), built one phase at a time to learn microservices, distributed systems and system design.
 
-> **Current status: Phases 1–6 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`. The **Event Service** manages categories, venues with seating layouts, events, shows and prices (Phase 6). Search and Booking have no domain code yet. Tests: 188 passing (61 User, 57 Event, 14 Search, 13 Booking, 43 `ticketing_auth`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
+> **Current status: Phases 1–7 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`. The **Event Service** manages categories, venues with seating layouts, events, shows and prices (Phase 6). Services exchange **domain events through RabbitMQ using a transactional outbox** (Phase 7); revocations reach every service in under a second. Search and Booking have no domain code yet. Tests: 221 passing (66 User, 64 Event, 14 Search, 13 Booking, 45 `ticketing_auth`, 19 `ticketing_events`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
 
 ## Quick start (Windows PowerShell)
 
@@ -19,7 +19,7 @@ docker compose exec user-service pytest -q
 
 Deep dive: [User Service guide](docs/services/user-service.md).
 
-📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → 07, Phase 6 transactions/ACID/invariants → 08): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
+📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → 07, Phase 6 → 08–09, Phase 7 events/outbox → 10): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
 
 ## Services
 
@@ -83,6 +83,7 @@ ticket-booking/
 ├── docs/                      # Phase 1 (done)
 ├── libs/ticketing_common/     # env, request IDs, error shape, health (Phase 2) ✅
 ├── libs/ticketing_auth/       # decentralised JWT verification (Phase 5) ✅
+├── libs/ticketing_events/     # outbox, relay, idempotent consumers, topology (Phase 7) ✅
 ├── services/
 │   ├── user_service/          # Phases 3–4 ✅
 │   ├── event_service/         # Phase 6 ✅
@@ -106,7 +107,7 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 | 4 | User Service: RS256 JWT, JWKS, key rotation, refresh rotation + reuse detection, logout | ✅ Done |
 | 5 | Shared `ticketing_auth` library: decentralised verification, permissions | ✅ Done |
 | 6 | Event Service models and APIs (with organizer ownership) | ✅ Done |
-| 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | Planned |
+| 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | ✅ Done |
 | 8 | Search Service and Elasticsearch indexing | Planned |
 | 9 | Advanced search and index synchronisation (dedupe, ordering, reindex) | Planned |
 | 10 | Booking Service database design and inventory | Planned |
@@ -174,3 +175,23 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 - Ownership: drafts return 404 to non-owners, public resources return 403 to non-owners; the owner always comes from the token.
 - 57 tests, including 4 real-thread race tests (each passed 10 out of 10 runs). Live run against real User and Event services.
 - **Not yet:** publishing domain events (`show.published` etc.). Phase 7 adds the transactional outbox.
+
+### Phase 7 — RabbitMQ and transactional outbox
+- `libs/ticketing_events` (a reusable Django app):
+  - `OutboxMessage` and `ProcessedMessage` tables in every service's own database.
+  - `record_event()`, which refuses to run outside a transaction.
+  - A relay using `FOR UPDATE SKIP LOCKED`, publisher confirms, `mandatory` routing and exponential back-off.
+  - An idempotent consumer: a dedupe row in the same transaction, ack after commit, tolerant reader, reconnect loop.
+  - Topology as code: topic exchange per producer, quorum queues, delivery limit 5, dead-letter queues.
+- User Service publishes `user.tokens_revoked` and `user.deactivated`. Event Service publishes `event.published/updated/cancelled` and `show.published/cancelled` (with layout and prices).
+- Event, Search and Booking consume `user.tokens_revoked`. `record_revocation` is now atomic (a Redis Lua script).
+- Compose: 2 relays and 3 consumers as separate containers. CI: a `ticketing_events` job against real PostgreSQL and RabbitMQ.
+- **Live results:**
+  - Revocation reached the Event Service in **491 ms** (previously up to 5 min).
+  - During a RabbitMQ outage the API kept working and the outbox delivered after recovery.
+  - Two relays and two consumers running at once processed each message exactly once.
+- Bugs found and fixed while building:
+  - The consumer crashed on broker restart (reconnect loop added).
+  - Signal handlers were registered off the main thread.
+  - Duplicate detection was fragile.
+  - pika 1.5 deprecated `BlockingConnection` (pinned 1.3.2).

@@ -12,6 +12,9 @@ from django.db import IntegrityError, transaction
 from rest_framework import serializers, status
 from ticketing_common.errors import ApiError
 
+from django.utils import timezone
+from ticketing_events.outbox import record_event
+
 from tokens.revocation import revoke_all_sessions
 
 from .models import Role, User, normalize_email
@@ -84,6 +87,14 @@ def set_user_active(*, actor: User, target_id, is_active: bool) -> User:
         target.save(update_fields=["is_active", "updated_at"])
         if not is_active:
             revoke_all_sessions(target, reason="deactivated")
+            # Booking listens for this to release the user's active seat holds (Phase 13).
+            record_event(
+                "user.deactivated",
+                aggregate_type="user",
+                aggregate_id=target.pk,
+                aggregate_version=int(timezone.now().timestamp()),
+                payload={"user_id": str(target.pk)},
+            )
     logger.info("user status changed", extra={"user_id": str(target.pk), "is_active": is_active})
     return target
 
