@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false            # one broken service must not hide the others' results
       matrix:
-        service: [user_service, event_service, search_service, booking_service]
+        service: [user_service, event_service, booking_service]   # search has its own job (needs Elasticsearch)
 
     services:
       postgres:
@@ -102,6 +102,60 @@ jobs:
 
       - name: Tests
         working-directory: services/${{ matrix.service }}
+        run: pytest -q
+
+  search:
+    name: test (search_service + elasticsearch)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9200:9200"]
+        options: >-
+          --health-cmd "curl -fs http://localhost:9200/_cluster/health"
+          --health-interval 10s --health-timeout 5s --health-retries 20
+
+    env:
+      DJANGO_DEBUG: "true"
+      DB_HOST: localhost
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      ELASTICSEARCH_URL: http://localhost:9200
+      REQUIRE_ELASTICSEARCH: "1"      # integration tests FAIL instead of skipping
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/search_service/requirements*.txt
+
+      - name: Install
+        run: |
+          pip install ./libs/ticketing_common ./libs/ticketing_auth ./libs/ticketing_events
+          pip install -r services/search_service/requirements.txt -r services/search_service/requirements-dev.txt
+
+      - name: Migrations are up to date
+        working-directory: services/search_service
+        run: python manage.py makemigrations --check --dry-run --settings=config.settings_test
+
+      - name: Tests (unit + real Elasticsearch)
+        working-directory: services/search_service
         run: pytest -q
 
   compose:

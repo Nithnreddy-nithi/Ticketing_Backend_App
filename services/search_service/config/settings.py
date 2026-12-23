@@ -22,6 +22,9 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
     "rest_framework",
+    # ticketing_auth has no models: a plain library, not an app.
+    "ticketing_events",   # Phase 7: processed_messages (consumer dedupe) + outbox tables
+    "catalog",            # Phase 8: projections + Elasticsearch indexing + search API
 ]
 
 MIDDLEWARE = [
@@ -79,14 +82,27 @@ HEALTH_CHECKS = {
 }
 
 
-# Phase 7: domain events. Consumes revocations so a revoked user's old tokens
-# are rejected here within about a second (not after up to 5 minutes).
+# Phase 7/8: domain events. One consumer PROCESS per queue (consume_events --queue ...):
+# catalogue indexing can lag or retry without ever delaying revocations.
 TICKETING_EVENTS = {
     "PRODUCER": "search-service",
     "EXCHANGE": "",
-    "CONSUMER_QUEUE": "search-service.user-events",
-    "HANDLERS": {"user.tokens_revoked": "ticketing_auth.events.handle_tokens_revoked"},
+    "CONSUMERS": {
+        "search-service.user-events": {
+            "user.tokens_revoked": "ticketing_auth.events.handle_tokens_revoked",
+        },
+        "search-service.event-events": {
+            "show.published": "catalog.handlers.handle_show_published",
+            "show.cancelled": "catalog.handlers.handle_show_cancelled",
+            "event.published": "catalog.handlers.handle_event_changed",
+            "event.updated": "catalog.handlers.handle_event_changed",
+            "event.cancelled": "catalog.handlers.handle_event_cancelled",
+        },
+    },
 }
+
+# Reads and writes always go through the alias (Phase 9 swaps it to a new index).
+SEARCH_INDEX_ALIAS = env("SEARCH_INDEX_ALIAS", "shows")
 
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "ticketing_common.errors.api_exception_handler",
@@ -109,5 +125,8 @@ LOGGING = {
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
     # pika logs every socket step at INFO; keep only its warnings and errors.
-    "loggers": {"pika": {"level": "WARNING"}},
+    "loggers": {"pika": {"level": "WARNING"},
+        # The ES client logs every request (INFO) and each failed node (WARNING); our
+        # consumer already logs "dependency unavailable" once per retry.
+        "elastic_transport": {"level": "ERROR"}},
 }

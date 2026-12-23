@@ -175,9 +175,14 @@ def cancel_event(*, event_id) -> Event:
             status=Status.CANCELLED, cancelled_at=now, version=F("version") + 1, updated_at=now
         )
         # ONE event for the whole cascade; consumers drop every listed show.
+        # Each show's NEW version lets consumers apply their per-show ordering guard.
+        # (show_ids kept for compatibility: fields are only ever added.)
+        shows = [{"show_id": str(i), "version": v}
+                 for i, v in Show.objects.filter(id__in=show_ids).values_list("id", "version")]
         record_event("event.cancelled", aggregate_type="event", aggregate_id=event.id,
                      aggregate_version=event.version,
-                     payload={"event_id": str(event.id), "show_ids": show_ids, "cancelled_at": now.isoformat()})
+                     payload={"event_id": str(event.id), "show_ids": show_ids, "shows": shows,
+                              "cancelled_at": now.isoformat()})
     logger.info("event cancelled", extra={"event_id": str(event_id), "shows_cancelled": cancelled})
     return event
 

@@ -59,6 +59,7 @@ def test_show_published_carries_everything_booking_and_search_need(make_event, m
         {"category_code": "PLATINUM", "amount": "4999.00", "currency": "INR"},
     ]
     assert [s["section"] for s in p["layout"]] == ["A", "B"]
+    assert p["event"]["version"] == 2            # event was published (v2) before the show
     assert p["layout"][0]["rows"][0] == {"row": "1", "from": 1, "to": 10}
     assert msg.aggregate_version == 2
 
@@ -87,6 +88,9 @@ def test_cancel_event_announces_one_message_listing_every_cancelled_show(make_ev
     services.cancel_event(event_id=event.id)           # idempotent: nothing new
     [msg] = outbox("event.cancelled")
     assert sorted(msg.envelope["payload"]["show_ids"]) == sorted([str(s1.id), str(s2.id)])
+    # each draft show went v1 → v2 in the cascade
+    assert sorted((x["show_id"], x["version"]) for x in msg.envelope["payload"]["shows"]) == sorted(
+        [(str(s1.id), 2), (str(s2.id), 2)])
 
 
 @pytest.mark.django_db
@@ -114,7 +118,7 @@ def test_consuming_tokens_revoked_rejects_old_tokens_here(settings):
     handlers = {"user.tokens_revoked": "ticketing_auth.events.handle_tokens_revoked"}
     from ticketing_events.consumer import load_handlers
 
-    assert process(env, queue=settings.TICKETING_EVENTS["CONSUMER_QUEUE"], handlers=load_handlers(handlers)) == "handled"
+    assert process(env, queue="event-service.user-events", handlers=load_handlers(handlers)) == "handled"
     resp = client.get("/api/v1/auth/whoami")
     assert resp.status_code == 401 and resp.json()["error"]["code"] == "token_revoked"
     # A redelivery of the same message is a harmless duplicate.

@@ -4,5 +4,5 @@ from ticketing_auth.views import WhoAmIView
 urlpatterns = [
     path("", include("ticketing_common.health")),
     path("api/v1/auth/whoami", WhoAmIView.as_view(), name="whoami"),
-    # Phase 8: path("api/v1/", include("search.urls")),
+    path("api/v1/", include("catalog.urls")),
 ]

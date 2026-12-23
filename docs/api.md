@@ -49,10 +49,18 @@ Auth legend: **anon** · **any** (any valid token) · **cust** · **org** · **a
 ## Search Service (:8003)
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/search?q=&city=&category=&date_from=&date_to=&price_min=&price_max=&sort=&page_size=&search_after=` | anon | Full-text search with filters [8/9] |
+| GET | `/api/v1/search?q=&city=&category=&limit=&offset=` ✅ | anon | Full-text search over future published shows [8] |
+| GET | `…&date_from=&date_to=&price_min=&price_max=&sort=&search_after=` | anon | More filters, sorting, deep paging [9] |
 | GET | `/autocomplete?q=` | anon | Suggestions [9] |
 | POST | `/admin/reindex` | admin | Rebuild into a new index + alias swap [9] |
 | POST | `/admin/reconcile` | admin | Compare against source and repair [9/20] |
+
+`GET /api/v1/search` (Phase 8):
+- `q`: optional, ≤ 200 chars. Matches title (×3), performer (×2), venue name and description, with typo tolerance. Every word must match.
+- `city`, `category`: exact, case-insensitive.
+- `limit`: 1–100 (default 20). `offset`: ≥ 0. `offset + limit` must be ≤ 10,000, otherwise 400 `validation_error`.
+- Response: `{count, limit, offset, took_ms, results:[{show_id, event_id, title, performer, category, venue{name, city}, starts_at, ends_at, price_from, currency, high_demand, score}]}`.
+- If Elasticsearch is unreachable: 503 `search_unavailable`.
 
 ## Booking Service (:8004)
 | Method | Path | Auth | Purpose |

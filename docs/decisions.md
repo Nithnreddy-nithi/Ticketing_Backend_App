@@ -148,3 +148,21 @@ Short-form ADRs. Each one records the context, the decision, the alternatives co
 ## ADR-030 Idempotent consumers: dedupe row in the same transaction, ack after commit — Accepted (Phase 7)
 **Decision.** Insert `processed_messages(event_id)` in a savepoint, run the handler, commit, then ack. A duplicate key → skip and ack.
 **Consequences.** At-least-once delivery becomes effectively-once processing. Side effects outside the DB (Redis) must be idempotent themselves.
+
+## ADR-031 Search keeps a PostgreSQL projection; Elasticsearch is derived — Accepted (Phase 8)
+**Context.** One show document needs data from two aggregates (event + show) that arrive in separate, possibly out-of-order messages. Versions must be compared reliably.
+**Decision.** Handlers update `event_projections` / `show_projections` under `SELECT … FOR UPDATE`, apply only `aggregate_version > stored`, then render the document from the rows and write it to Elasticsearch **before commit, while holding the lock**.
+**Consequences.** Ordering uses the same tools as Phase 6. A rebuild (Phase 9) reads rows, not months of messages. An ES failure rolls back the row and the dedupe record, so the message is retried. If ES accepts a write but the commit then fails, the retry rewrites the same document: idempotent. Rejected alternative: ES `version_type=external` alone. It can't merge two aggregates, and a delete loses the version (tombstone handling becomes complicated).
+
+## ADR-032 Search contains only bookable shows — Accepted (Phase 8)
+**Decision.** Cancelled shows are deleted from the index (missing = fine). The projection row keeps `status=cancelled` + version as the tombstone, so a late `show.published` is recognised as stale. Past shows stay indexed but are filtered by `starts_at >= now/m` (cached per minute). Phase 9 can purge them.
+
+## ADR-033 Read and write through an alias — Accepted (Phase 8)
+**Decision.** The alias `shows` points to `shows_v1` (`is_write_index`). The code never names a concrete index. **Consequences.** Phase 9 can build `shows_v2` and swap the alias atomically with zero downtime.
+
+## ADR-034 TransientError: retry outages in place, not via redelivery — Accepted (Phase 8)
+**Context.** With a delivery limit of 5, a 2-minute Elasticsearch outage would dead-letter every good message.
+**Decision.** Handlers classify failures. Connection errors, timeouts and 429/502/503/504 become `TransientError`, and the consumer sleeps with back-off (via `connection.sleep`, so heartbeats continue) and retries the same delivery. **Consequences.** One stuck message pauses its queue (by design: order is preserved and there's nothing useful to do while ES is down). Bugs still reach the DLQ.
+
+## ADR-035 One consumer process per queue — Accepted (Phase 8)
+**Decision.** `TICKETING_EVENTS["CONSUMERS"]` maps queue → handlers. `consume_events --queue X`. **Consequences.** A retrying indexer never delays token revocations, and each process can be scaled and monitored separately.

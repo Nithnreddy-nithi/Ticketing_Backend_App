@@ -35,7 +35,15 @@ def show_published_payload(show: Show) -> dict:
         "show_id": str(show.id),
         "event_id": str(event.id),
         "organizer_id": str(event.organizer_id),
-        "event": {"title": event.title, "performer": event.performer, "category": event.category.slug},
+        "event": {
+            "title": event.title,
+            "performer": event.performer,
+            "description": event.description,
+            "category": event.category.slug,
+            # Lets consumers tell whether these event fields are older than an
+            # event.updated they already processed (cross-aggregate ordering).
+            "version": event.version,
+        },
         "venue": {
             "id": str(venue.id),
             "name": venue.name,

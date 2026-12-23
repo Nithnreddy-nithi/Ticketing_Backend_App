@@ -11,7 +11,8 @@ Outcomes:
   handled            → ack (removed from queue)
   duplicate          → ack (already done before)
   unknown event_type → ack + log (tolerant reader: new producer events must not break old consumers)
-  handler error      → nack(requeue=True): redelivered; after DELIVERY_LIMIT tries → dead-letter queue
+  TransientError     → wait (1, 2, 4 … 60 s) and retry in place; never dead-lettered for an outage
+  other handler error → nack(requeue=True): redelivered; after DELIVERY_LIMIT tries → dead-letter queue
   unparseable JSON   → reject(requeue=False): straight to the DLQ (retrying can't fix it)
 
 Why ack AFTER commit: if we acked first and then crashed before committing, the
@@ -41,6 +42,18 @@ logger = logging.getLogger(__name__)
 
 class PoisonMessage(Exception):
     """A message that can never be processed (bad JSON, missing envelope fields)."""
+
+
+class TransientError(Exception):
+    """Raise from a handler when the failure is OUTSIDE the message, a
+    dependency that is temporarily down (Elasticsearch, Redis, another API).
+
+    The consumer then waits and retries the SAME message in place, with
+    back-off, and does NOT nack it. Nacking would count toward the queue's
+    delivery limit: a 30-second Elasticsearch outage would burn all 5
+    deliveries in under a second and dead-letter perfectly good messages.
+    Bugs (any other exception) still go through nack → delivery limit → DLQ.
+    """
 
 
 def parse(body: bytes) -> dict:
@@ -82,8 +95,11 @@ def process(envelope: dict, *, queue: str, handlers: dict) -> str:
 
 
 class Consumer:
-    def __init__(self, queue: str, handlers: dict, prefetch: int = 10):
+    def __init__(self, queue: str, handlers: dict, prefetch: int = 10, transient_backoff: float = 1.0,
+                 transient_max_backoff: float = 60.0):
         self.queue = queue
+        self.transient_backoff = transient_backoff
+        self.transient_max_backoff = transient_max_backoff
         self.handlers = load_handlers(handlers)
         self.prefetch = prefetch
         self.connection = None
@@ -98,12 +114,27 @@ class Consumer:
             logger.error("poison message → DLQ", extra={"queue": self.queue, "error": str(exc)})
             channel.basic_reject(method.delivery_tag, requeue=False)
             return
-        try:
-            outcome = process(envelope, queue=self.queue, handlers=self.handlers)
-        except Exception:  # noqa: BLE001 - any handler failure → redeliver (limit → DLQ)
-            logger.exception("handler failed; requeueing", extra={"event_id": envelope["event_id"]})
-            channel.basic_nack(method.delivery_tag, requeue=True)
-            return
+        delay = self.transient_backoff
+        while True:
+            try:
+                outcome = process(envelope, queue=self.queue, handlers=self.handlers)
+                break
+            except TransientError as exc:
+                if self._stopping:
+                    # Shutting down mid-outage: give the message back WITHOUT
+                    # it counting as a failure... nack(requeue) would count, so
+                    # we simply don't ack; closing the channel returns it.
+                    return
+                logger.warning("dependency unavailable; retrying in place",
+                               extra={"event_id": envelope["event_id"], "error": str(exc), "in_s": delay})
+                # sleep via the connection so heartbeats keep flowing during long outages
+                self.connection.sleep(delay)
+                delay = min(delay * 2, self.transient_max_backoff)
+                close_old_connections()
+            except Exception:  # noqa: BLE001 - a bug → redeliver (limit → DLQ)
+                logger.exception("handler failed; requeueing", extra={"event_id": envelope["event_id"]})
+                channel.basic_nack(method.delivery_tag, requeue=True)
+                return
         channel.basic_ack(method.delivery_tag)
         logger.info("message processed", extra={"event_id": envelope["event_id"], "outcome": outcome})
 
@@ -149,6 +180,25 @@ class Consumer:
                 self.connection.close()
 
 
-def consumer_from_settings() -> Consumer:
+def consumers_config() -> dict:
+    """queue name -> {event_type: handler path}.
+
+    TICKETING_EVENTS = {"CONSUMERS": {"search-service.event-events": {...}, "search-service.user-events": {...}}}
+    One process consumes ONE queue (run several processes for several queues),
+    so a slow catalogue queue can never delay revocations, and each scales alone.
+    """
     cfg = settings.TICKETING_EVENTS
-    return Consumer(cfg["CONSUMER_QUEUE"], cfg["HANDLERS"], prefetch=cfg.get("PREFETCH", 10))
+    if "CONSUMERS" in cfg:
+        return cfg["CONSUMERS"]
+    return {cfg["CONSUMER_QUEUE"]: cfg["HANDLERS"]}   # single-queue shorthand
+
+
+def consumer_from_settings(queue: str | None = None) -> Consumer:
+    consumers = consumers_config()
+    if queue is None:
+        if len(consumers) != 1:
+            raise ValueError(f"This service consumes several queues; pass --queue one of: {sorted(consumers)}")
+        queue = next(iter(consumers))
+    if queue not in consumers:
+        raise ValueError(f"Unknown queue {queue!r}; configured: {sorted(consumers)}")
+    return Consumer(queue, consumers[queue], prefetch=settings.TICKETING_EVENTS.get("PREFETCH", 10))

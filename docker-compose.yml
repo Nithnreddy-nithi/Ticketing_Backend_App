@@ -202,14 +202,25 @@ services:
       event-service: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
 
+  # One process per queue: a slow or retrying indexer never delays revocations.
   search-consumer:
     <<: *worker
     build: { context: ., dockerfile: services/search_service/Dockerfile }
     environment: *search-env
-    command: ["python", "manage.py", "consume_events"]
+    command: ["python", "manage.py", "consume_events", "--queue", "search-service.user-events"]
     depends_on:
       search-service: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
+
+  search-indexer:            # Phase 8: catalogue events → projections → Elasticsearch
+    <<: *worker
+    build: { context: ., dockerfile: services/search_service/Dockerfile }
+    environment: *search-env
+    command: ["python", "manage.py", "consume_events", "--queue", "search-service.event-events"]
+    depends_on:
+      search-service: { condition: service_healthy }   # API container ran migrate + search_init
+      rabbitmq: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
 
   booking-consumer:
     <<: *worker

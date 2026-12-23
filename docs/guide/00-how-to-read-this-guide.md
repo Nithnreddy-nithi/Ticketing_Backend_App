@@ -29,6 +29,7 @@ Each service has **its own database**. They don't share tables.
 | 08 | [Phase 6: the Event Service, explained](08-transactions-and-invariants.md) | Walkthrough of venues → events → shows, with transactions, ACID, locks, invariants and communication explained where they happen |
 | 09 | [Phase 6: every endpoint, complete code](09-phase-6-complete-walkthrough.md) | Each endpoint: request body, view, serializer, service, the real SQL, the real response, errors |
 | 10 | [Phase 7: events between services](10-phase-7-events-and-outbox.md) | One message's journey: outbox, relay, RabbitMQ routing, idempotent consumer, DLQ, with real outputs |
+| 11 | [Phase 8: search with Elasticsearch](11-phase-8-search.md) | How a published show becomes searchable: projection, version guards, mapping, analysers, the query, outages, with real outputs |
 
 ## How to study
 

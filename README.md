@@ -2,7 +2,7 @@
 
 A production-oriented ticket booking backend (in the style of BookMyShow or Ticketmaster), built one phase at a time to learn microservices, distributed systems and system design.
 
-> **Current status: Phases 1–7 complete.** The monorepo, Docker Compose stack and four service skeletons with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service) and expose `/api/v1/auth/whoami`. The **Event Service** manages categories, venues with seating layouts, events, shows and prices (Phase 6). Services exchange **domain events through RabbitMQ using a transactional outbox** (Phase 7); revocations reach every service in under a second. Search and Booking have no domain code yet. Tests: 221 passing (66 User, 64 Event, 14 Search, 13 Booking, 45 `ticketing_auth`, 19 `ticketing_events`). The Docker images were not built in the authoring environment (no access to Docker Hub there). The compose file passes `docker compose config`, and the services were run under gunicorn against real PostgreSQL and Redis.
+> **Current status: Phases 1–8 complete.** The monorepo, Docker Compose stack and four services with health checks are in place. The **User Service is fully implemented**: registration, Argon2id, roles, admin, RS256 JWT, JWKS, key rotation, refresh rotation with reuse detection, and revocation. Event, Search and Booking **verify tokens locally** with the shared `ticketing_auth` library (cached JWKS, no per-request call to the User Service). The **Event Service** manages categories, venues with seating layouts, events, shows and prices (Phase 6). Services exchange **domain events through RabbitMQ using a transactional outbox** (Phase 7). The **Search Service** builds a projection from catalogue events and indexes published shows into **Elasticsearch** behind an alias, with a public `GET /api/v1/search` (Phase 8). Booking has no domain code yet. Tests: 259 passing + 3 Elasticsearch integration tests that run in CI (66 User, 67 Event, 44 Search, 16 Booking, 45 `ticketing_auth`, 21 `ticketing_events`). **Not run in the authoring environment:** the Elasticsearch integration tests (no Elasticsearch download was possible there; CI runs them against `elasticsearch:8.15.3`) and the Docker images. The compose file passes `docker compose config`.
 
 ## Quick start (Windows PowerShell)
 
@@ -19,7 +19,7 @@ docker compose exec user-service pytest -q
 
 Deep dive: [User Service guide](docs/services/user-service.md).
 
-📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → 07, Phase 6 → 08–09, Phase 7 events/outbox → 10): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
+📘 **Learning guide**: every concept in the code explained, chapter by chapter (Phase 5 → 07, Phase 6 → 08–09, Phase 7 events/outbox → 10, Phase 8 search → 11): [docs/guide/](docs/guide/00-how-to-read-this-guide.md).
 
 ## Services
 
@@ -108,7 +108,7 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
 | 5 | Shared `ticketing_auth` library: decentralised verification, permissions | ✅ Done |
 | 6 | Event Service models and APIs (with organizer ownership) | ✅ Done |
 | 7 | RabbitMQ and transactional outbox (incl. `user.tokens_revoked` propagation) | ✅ Done |
-| 8 | Search Service and Elasticsearch indexing | Planned |
+| 8 | Search Service and Elasticsearch indexing | ✅ Done |
 | 9 | Advanced search and index synchronisation (dedupe, ordering, reindex) | Planned |
 | 10 | Booking Service database design and inventory | Planned |
 | 11 | Seat availability | Planned |
@@ -195,3 +195,20 @@ The original 20-phase plan is expanded to 23 phases because of the User Service.
   - Signal handlers were registered off the main thread.
   - Duplicate detection was fragile.
   - pika 1.5 deprecated `BlockingConnection` (pinned 1.3.2).
+
+### Phase 8 — Search Service and Elasticsearch indexing
+- New `catalog` app in the Search Service:
+  - `EventProjection` / `ShowProjection` tables: the service's own copy of the catalogue, built only from events.
+  - Elasticsearch index `shows_v1` behind the alias `shows` (strict mapping, english analyser, lowercase normalizer, `scaled_float` prices, `geo_point`). `manage.py search_init` creates it idempotently at container start.
+  - Handlers for `show.published`, `show.cancelled`, `event.published`, `event.updated`, `event.cancelled`. Each one locks the projection row, applies only newer versions, writes Elasticsearch while holding the lock, and commits.
+  - `GET /api/v1/search`: public, `multi_match` with boosts and typo tolerance, city/category filters, only future shows, offset paging capped at 10,000.
+- `ticketing_events`:
+  - `TransientError`: outages are retried in place with back-off and never use up the delivery limit.
+  - `CONSUMERS` setting: one process per queue (`consume_events --queue ...`).
+- Event Service payloads gained `event.version` and `event.description` in `show.published`, and per-show versions in `event.cancelled`.
+- Compose: a new `search-indexer` worker. CI: a dedicated Search job with an Elasticsearch service container (`REQUIRE_ELASTICSEARCH=1`, so the integration tests fail rather than skip).
+- **Bug found:** Search and Booking had been missing `ticketing_events` in `INSTALLED_APPS` since Phase 7, so their consumers would have crashed on the first message. Fixed, and wiring tests now guard every service.
+- **Live results** (real RabbitMQ + PostgreSQL, Elasticsearch down):
+  - The indexer retried one message 6 times in place, past the delivery limit of 5, with 0 messages dead-lettered.
+  - When a stub Elasticsearch endpoint came up, it created the index plus alias and indexed both shows, and the queue drained.
+- **Not run here:** the 3 real-Elasticsearch tests (they run in CI and on your machine with `docker compose up elasticsearch`).

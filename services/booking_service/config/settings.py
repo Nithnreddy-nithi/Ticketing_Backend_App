@@ -22,6 +22,8 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
     "rest_framework",
+    # ticketing_auth has no models: a plain library, not an app.
+    "ticketing_events",   # Phase 7: processed_messages (consumer dedupe) + outbox tables
 ]
 
 MIDDLEWARE = [

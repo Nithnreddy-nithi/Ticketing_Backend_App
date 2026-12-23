@@ -113,3 +113,39 @@ def test_always_failing_handler_is_dead_lettered_after_the_delivery_limit(queue)
     dead = queue.drain(TEST_DLQ, wait=1.0)
     assert [b["event_id"] for _, b in dead] == [env["event_id"]]
     assert not ProcessedMessage.objects.filter(event_id=env["event_id"]).exists()
+
+
+# ------------------------------------------------------------------ Phase 8: transient errors
+@pytest.mark.django_db(transaction=True)
+def test_transient_errors_retry_in_place_and_never_dead_letter(queue):
+    """A dependency outage (TransientError) longer than the delivery limit must
+    NOT push a good message into the DLQ. 8 failures > DELIVERY_LIMIT (5)."""
+    from ticketing_events.consumer import TransientError
+
+    calls = {"n": 0}
+
+    def flaky(env):
+        calls["n"] += 1
+        if calls["n"] <= 8:
+            raise TransientError("elasticsearch down")
+
+    env = envelope("test.flaky")
+    queue.publish_raw(json.dumps(env).encode(), routing_key="test.flaky")
+    run_consumer_for(Consumer(TEST_QUEUE, {"test.flaky": flaky}, transient_backoff=0.02,
+                              transient_max_backoff=0.05), seconds=2.0)
+    assert calls["n"] == 9                                    # 8 transient failures, then success
+    assert queue.drain(TEST_DLQ, wait=0.3) == []              # nothing dead-lettered
+    assert queue.drain(wait=0.3) == []                        # acked
+    assert ProcessedMessage.objects.filter(event_id=env["event_id"]).count() == 1
+
+
+def test_consumers_config_supports_several_queues(settings):
+    from ticketing_events.consumer import consumer_from_settings, consumers_config
+
+    settings.TICKETING_EVENTS = {"CONSUMERS": {"a.q": {"x.y": "builtins.print"}, "b.q": {}}}
+    assert set(consumers_config()) == {"a.q", "b.q"}
+    assert consumer_from_settings("a.q").queue == "a.q"
+    with pytest.raises(ValueError, match="pass --queue"):
+        consumer_from_settings()
+    settings.TICKETING_EVENTS = {"CONSUMER_QUEUE": "only.q", "HANDLERS": {}}
+    assert consumer_from_settings().queue == "only.q"          # single-queue shorthand still works
